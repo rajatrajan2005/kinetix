@@ -23,10 +23,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
-import androidx.compose.material.icons.rounded.DonutLarge
+import androidx.compose.material.icons.automirrored.outlined.DirectionsWalk
+import androidx.compose.material.icons.outlined.DonutLarge
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -71,164 +70,6 @@ import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/**
- * Apple Fitness-inspired 3 concentric Activity Rings with spring entrance on load
- * and large numeric readouts beside them:
- * - Outer Ring (#FA114F): Calories
- * - Middle Ring (#A6FF00): Protein
- * - Inner Ring (#1EEAEF): Water & Steps
- */
-@Composable
-fun AppleFitnessRingsHero(
-    moveProgress: Float,
-    moveValueLarge: String,
-    moveTargetLabel: String,
-    exerciseProgress: Float,
-    exerciseValueLarge: String,
-    exerciseTargetLabel: String,
-    standProgress: Float,
-    standValueLarge: String,
-    standTargetLabel: String,
-    modifier: Modifier = Modifier
-) {
-    val reduceMotion = rememberReduceAnimations()
-    var loaded by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { loaded = true }
-
-    val animMove by animateFloatAsState(
-        targetValue = if (loaded || reduceMotion) moveProgress.coerceIn(0f, 1.25f) else 0f,
-        animationSpec = KinetixTokens.Motion.ringSpring(reduceMotion),
-        label = "ringMove"
-    )
-    val animExercise by animateFloatAsState(
-        targetValue = if (loaded || reduceMotion) exerciseProgress.coerceIn(0f, 1.25f) else 0f,
-        animationSpec = KinetixTokens.Motion.ringSpring(reduceMotion),
-        label = "ringExercise"
-    )
-    val animStand by animateFloatAsState(
-        targetValue = if (loaded || reduceMotion) standProgress.coerceIn(0f, 1.25f) else 0f,
-        animationSpec = KinetixTokens.Motion.ringSpring(reduceMotion),
-        label = "ringStand"
-    )
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("apple_fitness_rings_hero"),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier.size(152.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val stroke = 14.dp.toPx()
-                val gap = 4.dp.toPx()
-                val baseR = size.minDimension / 2f
-                val radii = listOf(
-                    baseR - stroke / 2f,
-                    baseR - stroke * 1.5f - gap,
-                    baseR - stroke * 2.5f - gap * 2f
-                )
-                val specs = listOf(
-                    Triple(radii[0], KinetixTokens.Colors.Calories, animMove),
-                    Triple(radii[1], KinetixTokens.Colors.Workout, animExercise),
-                    Triple(radii[2], KinetixTokens.Colors.Hydration, animStand)
-                )
-                val center = Offset(size.width / 2f, size.height / 2f)
-
-                specs.forEach { (radius, color, progress) ->
-                    val topLeft = Offset(center.x - radius, center.y - radius)
-                    val arcSize = Size(radius * 2f, radius * 2f)
-                    drawArc(
-                        color = color.copy(alpha = 0.16f),
-                        startAngle = -90f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = stroke, cap = StrokeCap.Round)
-                    )
-                    val sweep = (progress.coerceAtMost(1f) * 360f)
-                        .coerceAtLeast(if (progress > 0f) 4f else 0f)
-                    if (sweep > 0f) {
-                        drawArc(
-                            color = color,
-                            startAngle = -90f,
-                            sweepAngle = sweep,
-                            useCenter = false,
-                            topLeft = topLeft,
-                            size = arcSize,
-                            style = Stroke(width = stroke, cap = StrokeCap.Round)
-                        )
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.width(18.dp))
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            HeroRingMetric(
-                label = "Calories",
-                largeValue = moveValueLarge,
-                targetLabel = moveTargetLabel,
-                color = KinetixTokens.Colors.Calories
-            )
-            HeroRingMetric(
-                label = "Protein",
-                largeValue = exerciseValueLarge,
-                targetLabel = exerciseTargetLabel,
-                color = KinetixTokens.Colors.Protein
-            )
-            HeroRingMetric(
-                label = "Water & Steps",
-                largeValue = standValueLarge,
-                targetLabel = standTargetLabel,
-                color = KinetixTokens.Colors.Hydration
-            )
-        }
-    }
-}
-
-@Composable
-private fun HeroRingMetric(
-    label: String,
-    largeValue: String,
-    targetLabel: String,
-    color: Color
-) {
-    Column {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = KinetixTokens.Colors.TextSecondary
-        )
-        Row(
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Text(
-                text = largeValue,
-                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                color = color,
-                maxLines = 1
-            )
-            Text(
-                text = targetLabel,
-                style = MaterialTheme.typography.labelMedium,
-                color = KinetixTokens.Colors.TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(bottom = 2.dp)
-            )
-        }
-    }
-}
-
 @Immutable
 data class PieSliceData(
     val label: String,
@@ -252,7 +93,7 @@ fun InteractivePieChart(
     val validSlices = remember(slices) { slices.filter { it.value > 0f } }
     if (validSlices.isEmpty()) {
         EmptyState(
-            icon = Icons.Rounded.DonutLarge,
+            icon = Icons.Outlined.DonutLarge,
             message = emptyMessage
         )
         return
@@ -369,10 +210,10 @@ fun InteractivePieChart(
                 val selected = idx == safeSelectedIdx
                 Surface(
                     shape = KinetixTokens.Radius.PillShape,
-                    color = if (selected) slice.color.copy(alpha = 0.18f) else KinetixTokens.Colors.NestedSurface,
+                    color = if (selected) KinetixTokens.Colors.AccentSoft else KinetixTokens.Colors.Surface2,
                     border = BorderStroke(
-                        0.5.dp,
-                        if (selected) slice.color.copy(alpha = 0.7f) else KinetixTokens.Colors.Hairline
+                        KinetixTokens.Spacing.SeparatorWidth,
+                        if (selected) KinetixTokens.Colors.Accent else KinetixTokens.Colors.Separator
                     ),
                     modifier = Modifier.clickable { selectedIdx = idx }
                 ) {
@@ -408,6 +249,7 @@ data class BarEntry(
 
 /**
  * Animated Steps Trend Bar Chart with dashed goal reference and tap inspection.
+ * Zero extra colors — uses Move Red for goal-met bars and monochrome white/gray otherwise.
  */
 @Composable
 fun InteractiveBarChart(
@@ -418,9 +260,9 @@ fun InteractiveBarChart(
 ) {
     if (entries.isEmpty()) {
         EmptyState(
-            icon = Icons.AutoMirrored.Rounded.DirectionsWalk,
+            icon = Icons.AutoMirrored.Outlined.DirectionsWalk,
             message = emptyMessage,
-            accentColor = KinetixTokens.Colors.Hydration
+            accentColor = KinetixTokens.Colors.TextSecondary
         )
         return
     }
@@ -453,9 +295,9 @@ fun InteractiveBarChart(
                 color = KinetixTokens.Colors.TextPrimary
             )
             Text(
-                text = "Goal ${goalValue.toInt()}",
+                text = "GOAL ${goalValue.toInt()}",
                 style = MaterialTheme.typography.labelMedium,
-                color = KinetixTokens.Colors.Hydration
+                color = KinetixTokens.Colors.TextSecondary
             )
         }
         Spacer(Modifier.height(10.dp))
@@ -474,7 +316,7 @@ fun InteractiveBarChart(
             val goalRatio = (goalValue / maxValue).coerceIn(0f, 1f)
             val goalY = size.height * (1f - goalRatio)
             drawLine(
-                color = KinetixTokens.Colors.Hydration.copy(alpha = 0.4f),
+                color = KinetixTokens.Colors.TextSecondary.copy(alpha = 0.5f),
                 start = Offset(0f, goalY),
                 end = Offset(size.width, goalY),
                 strokeWidth = 1.dp.toPx(),
@@ -489,8 +331,8 @@ fun InteractiveBarChart(
                 val x = idx * slotWidth + (slotWidth - barWidth) / 2f
                 val isGoalMet = item.value >= goalValue
                 val isSelected = idx == safeIndex
-                val baseColor = if (isGoalMet) KinetixTokens.Colors.Workout else KinetixTokens.Colors.Hydration
-                val barColor = if (isSelected) baseColor else baseColor.copy(alpha = 0.5f)
+                val baseColor = if (isGoalMet) KinetixTokens.Colors.Accent else KinetixTokens.Colors.TextPrimary
+                val barColor = if (isSelected) baseColor else baseColor.copy(alpha = 0.45f)
                 drawRoundRect(
                     color = barColor,
                     topLeft = Offset(x, size.height - barHeight),
@@ -521,7 +363,7 @@ private fun safeSelectedIndex(idx: Int, size: Int): Int = idx.coerceIn(0, (size 
 
 /**
  * Horizontal muscle hard-sets chart with the 10–20 optimal target band highlighted
- * and high-contrast StatChips ("Low", "In range", "High").
+ * using single Move-Red accent and monochrome gray status chips.
  */
 @Composable
 fun WeeklyHardSetsChart(
@@ -590,9 +432,8 @@ fun WeeklyHardSetsChart(
                         .fillMaxWidth()
                         .height(8.dp)
                         .clip(CircleShape)
-                        .background(KinetixTokens.Colors.NestedSurface)
+                        .background(KinetixTokens.Colors.Surface2)
                 ) {
-                    // 10–20 optimal target band highlighted cleanly inside the track
                     val bandStart = maxWidth * (10f / scaleMax)
                     val bandWidth = maxWidth * (10f / scaleMax)
                     Box(
@@ -600,7 +441,7 @@ fun WeeklyHardSetsChart(
                             .padding(start = bandStart)
                             .width(bandWidth)
                             .height(8.dp)
-                            .background(KinetixTokens.Colors.StatusInRangeFg.copy(alpha = 0.22f))
+                            .background(KinetixTokens.Colors.AccentSoft)
                     )
                     if (vol.hardSets > 0) {
                         Box(

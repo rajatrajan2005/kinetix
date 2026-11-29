@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Context
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
 import androidx.activity.ComponentActivity
@@ -7,12 +8,15 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -30,14 +34,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.FitnessCenter
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Insights
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.outlined.FitnessCenter
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Insights
@@ -49,9 +49,9 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -65,8 +65,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -77,23 +79,33 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.di.AppContainer
+import com.example.ui.components.GlassSurface
+import com.example.ui.components.GlassVariant
 import com.example.ui.components.applePressScale
 import com.example.ui.navigation.KinetixRoute
+import com.example.ui.screens.GoalProfilesSheet
+import com.example.ui.screens.GoalSwitchDiffDialog
 import com.example.ui.screens.InsightsScreen
 import com.example.ui.screens.NutritionScreen
 import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TodayScreen
 import com.example.ui.screens.WorkoutScreen
+import com.example.ui.theme.AppleRingColor
 import com.example.ui.theme.KinetixTheme
 import com.example.ui.theme.KinetixTokens
+import com.example.ui.theme.LocalHapticsEnabled
+import com.example.ui.theme.LocalReduceMotionOverride
+import com.example.ui.theme.LocalReduceTransparency
+import com.example.ui.theme.LocalRingColors
+import com.example.ui.theme.RingColorConfig
+import com.example.ui.theme.performKinetixHaptic
 import com.example.ui.theme.rememberReduceAnimations
+import com.example.ui.theme.rememberReduceTransparency
 import com.example.ui.viewmodel.DashboardViewModel
 import com.example.ui.viewmodel.NutritionViewModel
 import com.example.ui.viewmodel.SettingsViewModel
 import com.example.ui.viewmodel.WorkoutViewModel
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -110,18 +122,17 @@ class MainActivity : ComponentActivity() {
 private data class NavItem(
     val route: KinetixRoute,
     val label: String,
-    val selectedIcon: ImageVector,
-    val unselectedIcon: ImageVector,
+    val icon: ImageVector,
     val activeAccent: Color,
     val tag: String
 )
 
 private val NAV_ITEMS = listOf(
-    NavItem(KinetixRoute.Today, "Today", Icons.Filled.Home, Icons.Outlined.Home, KinetixTokens.Colors.Calories, "nav_today"),
-    NavItem(KinetixRoute.Workout, "Workout", Icons.Filled.FitnessCenter, Icons.Outlined.FitnessCenter, KinetixTokens.Colors.Workout, "nav_workout"),
-    NavItem(KinetixRoute.Nutrition, "Nutrition", Icons.Filled.Restaurant, Icons.Outlined.Restaurant, KinetixTokens.Colors.Calories, "nav_nutrition"),
-    NavItem(KinetixRoute.Insights, "Insights", Icons.Filled.Insights, Icons.Outlined.Insights, KinetixTokens.Colors.Hydration, "nav_insights"),
-    NavItem(KinetixRoute.Settings, "Profile", Icons.Filled.Person, Icons.Outlined.Person, KinetixTokens.Colors.TextPrimary, "nav_settings")
+    NavItem(KinetixRoute.Today, "Today", Icons.Outlined.Home, KinetixTokens.Colors.Accent, "nav_today"),
+    NavItem(KinetixRoute.Workout, "Workout", Icons.Outlined.FitnessCenter, KinetixTokens.Colors.Accent, "nav_workout"),
+    NavItem(KinetixRoute.Nutrition, "Nutrition", Icons.Outlined.Restaurant, KinetixTokens.Colors.Accent, "nav_nutrition"),
+    NavItem(KinetixRoute.Insights, "Insights", Icons.Outlined.Insights, KinetixTokens.Colors.Accent, "nav_insights"),
+    NavItem(KinetixRoute.Settings, "Profile", Icons.Outlined.Person, KinetixTokens.Colors.Accent, "nav_settings")
 )
 
 private fun tabIndexFor(route: KinetixRoute): Int {
@@ -139,7 +150,6 @@ private fun KinetixRoot() {
     val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val container = AppContainer.get(context)
-    val reduceMotion = rememberReduceAnimations()
 
     val dashboardVm: DashboardViewModel = viewModel(
         factory = DashboardViewModel.Factory(
@@ -187,257 +197,374 @@ private fun KinetixRoot() {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val onboardingDone by remember(settingsVm) {
-        settingsVm.profileState
-            .map { it.hasCompletedOnboarding != 0 }
-            .distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = false)
-
-    if (!onboardingDone) {
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            containerColor = KinetixTokens.Colors.Background,
-            contentWindowInsets = WindowInsets.safeDrawing
-        ) { innerPadding ->
-            Box(modifier = Modifier.padding(innerPadding)) {
-                OnboardingScreen(onComplete = dashboardVm::completeOnboarding)
-            }
-        }
-        return
+    val profileState by settingsVm.profileState.collectAsStateWithLifecycle()
+    val hapticsEnabled = profileState.hapticsEnabled == 1
+    val reduceMotionOverride = profileState.reduceMotionEnabled == 1
+    val uiPrefs = remember(context) {
+        context.getSharedPreferences("kinetix_ui_prefs", Context.MODE_PRIVATE)
+    }
+    var reduceTransparencyPref by remember {
+        mutableStateOf(uiPrefs.getBoolean("reduce_transparency", false))
+    }
+    var ringColorsPref by remember {
+        mutableStateOf(
+            RingColorConfig(
+                calories = runCatching {
+                    AppleRingColor.valueOf(
+                        uiPrefs.getString("ring_color_calories", AppleRingColor.RED.name)
+                            ?: AppleRingColor.RED.name
+                    )
+                }.getOrDefault(AppleRingColor.RED),
+                protein = runCatching {
+                    AppleRingColor.valueOf(
+                        uiPrefs.getString("ring_color_protein", AppleRingColor.GREEN.name)
+                            ?: AppleRingColor.GREEN.name
+                    )
+                }.getOrDefault(AppleRingColor.GREEN),
+                steps = runCatching {
+                    AppleRingColor.valueOf(
+                        uiPrefs.getString("ring_color_steps", AppleRingColor.EMERALD.name)
+                            ?: AppleRingColor.EMERALD.name
+                    )
+                }.getOrDefault(AppleRingColor.EMERALD),
+                water = runCatching {
+                    AppleRingColor.valueOf(
+                        uiPrefs.getString("ring_color_water", AppleRingColor.CYAN.name)
+                            ?: AppleRingColor.CYAN.name
+                    )
+                }.getOrDefault(AppleRingColor.CYAN)
+            )
+        )
     }
 
-    var currentRoute by rememberSaveable(stateSaver = KinetixRouteSaver) {
-        mutableStateOf<KinetixRoute>(KinetixRoute.Today)
-    }
-    val tabBackStack = remember { mutableStateListOf<KinetixRoute>() }
-    val saveableStateHolder = rememberSaveableStateHolder()
-
-    val navigateTab: (KinetixRoute) -> Unit = remember {
-        { target ->
-            if (target != currentRoute) {
-                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                if (target == KinetixRoute.Today) {
-                    tabBackStack.clear()
-                } else {
-                    tabBackStack.remove(target)
-                    tabBackStack.add(currentRoute)
-                }
-                currentRoute = target
-            }
-        }
-    }
-
-    val navigateBack: () -> Unit = remember {
-        {
-            currentRoute = if (tabBackStack.isNotEmpty()) {
-                tabBackStack.removeAt(tabBackStack.lastIndex)
-            } else {
-                KinetixRoute.Today
-            }
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(KinetixTokens.Colors.Background)
+    CompositionLocalProvider(
+        LocalHapticsEnabled provides hapticsEnabled,
+        LocalReduceMotionOverride provides reduceMotionOverride,
+        LocalReduceTransparency provides reduceTransparencyPref,
+        LocalRingColors provides ringColorsPref
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val useRail = maxWidth >= 600.dp
+        val reduceMotion = rememberReduceAnimations()
+        val onboardingDone = profileState.hasCompletedOnboarding != 0
 
-            Box(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                ) {
-                    if (useRail) {
-                        NavigationRail(containerColor = KinetixTokens.Colors.CardSurface) {
-                            NAV_ITEMS.forEach { item ->
-                                val selected = currentRoute == item.route
-                                NavigationRailItem(
-                                    selected = selected,
-                                    onClick = { navigateTab(item.route) },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                            contentDescription = item.label
-                                        )
-                                    },
-                                    label = { Text(item.label) },
-                                    colors = NavigationRailItemDefaults.colors(
-                                        selectedIconColor = item.activeAccent,
-                                        selectedTextColor = item.activeAccent,
-                                        indicatorColor = Color.Transparent,
-                                        unselectedIconColor = KinetixTokens.Colors.TextSecondary,
-                                        unselectedTextColor = KinetixTokens.Colors.TextSecondary
-                                    ),
-                                    modifier = Modifier.testTag(item.tag)
-                                )
+        if (!onboardingDone) {
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                containerColor = KinetixTokens.Colors.Background,
+                contentWindowInsets = WindowInsets.safeDrawing
+            ) { innerPadding ->
+                Box(modifier = Modifier.padding(innerPadding)) {
+                    OnboardingScreen(onComplete = dashboardVm::completeOnboarding)
+                }
+            }
+            return@CompositionLocalProvider
+        }
+
+        val workoutState by workoutVm.uiState.collectAsStateWithLifecycle()
+        var showGoalProfilesSheet by remember { mutableStateOf(false) }
+
+        var currentRoute by rememberSaveable(stateSaver = KinetixRouteSaver) {
+            mutableStateOf<KinetixRoute>(KinetixRoute.Today)
+        }
+        val tabBackStack = remember { mutableStateListOf<KinetixRoute>() }
+        val saveableStateHolder = rememberSaveableStateHolder()
+
+        val navigateTab: (KinetixRoute) -> Unit = remember(hapticsEnabled) {
+            { target ->
+                if (target != currentRoute) {
+                    view.performKinetixHaptic(hapticsEnabled, HapticFeedbackConstants.CLOCK_TICK)
+                    if (target == KinetixRoute.Today) {
+                        tabBackStack.clear()
+                    } else {
+                        tabBackStack.remove(target)
+                        tabBackStack.add(currentRoute)
+                    }
+                    currentRoute = target
+                }
+            }
+        }
+
+        val navigateBack: () -> Unit = remember {
+            {
+                currentRoute = if (tabBackStack.isNotEmpty()) {
+                    tabBackStack.removeAt(tabBackStack.lastIndex)
+                } else {
+                    KinetixRoute.Today
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(KinetixTokens.Colors.Background)
+        ) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val useRail = maxWidth >= 600.dp
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .statusBarsPadding()
+                    ) {
+                        if (useRail) {
+                            NavigationRail(containerColor = KinetixTokens.Colors.Surface) {
+                                NAV_ITEMS.forEach { item ->
+                                    val selected = currentRoute == item.route
+                                    NavigationRailItem(
+                                        selected = selected,
+                                        onClick = { navigateTab(item.route) },
+                                        icon = {
+                                            Icon(
+                                                imageVector = item.icon,
+                                                contentDescription = item.label,
+                                                modifier = Modifier.size(24.dp)
+                                            )
+                                        },
+                                        label = { Text(item.label) },
+                                        colors = NavigationRailItemDefaults.colors(
+                                            selectedIconColor = item.activeAccent,
+                                            selectedTextColor = item.activeAccent,
+                                            indicatorColor = Color.Transparent,
+                                            unselectedIconColor = KinetixTokens.Colors.TextSecondary,
+                                            unselectedTextColor = KinetixTokens.Colors.TextSecondary
+                                        ),
+                                        modifier = Modifier.testTag(item.tag)
+                                    )
+                                }
                             }
                         }
-                    }
 
-                    // Smooth ~200ms cross-fade + slight scale (0.98f -> 1f), respecting system reduce-motion
-                    AnimatedContent(
-                        targetState = currentRoute,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxSize(),
-                        transitionSpec = {
-                            val enter = fadeIn(
-                                animationSpec = KinetixTokens.Motion.tabFadeTween(reduceMotion)
-                            ) + scaleIn(
-                                initialScale = if (reduceMotion) 1f else 0.98f,
-                                animationSpec = KinetixTokens.Motion.tabFadeTween(reduceMotion)
-                            )
-                            val exit = fadeOut(
-                                animationSpec = KinetixTokens.Motion.tabFadeTween(reduceMotion)
-                            )
-                            enter togetherWith exit
-                        },
-                        contentKey = { route -> tabIndexFor(route) },
-                        label = "kinetix_tab_transition"
-                    ) { route ->
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            saveableStateHolder.SaveableStateProvider(key = tabIndexFor(route)) {
-                                when (route) {
-                                    KinetixRoute.Today -> {
-                                        val todayState by dashboardVm.uiState.collectAsStateWithLifecycle()
-                                        TodayScreen(
-                                            state = todayState,
-                                            onLogWater = dashboardVm::logWater,
-                                            onMarkWakeUpNow = dashboardVm::markWakeUpNow,
-                                            onSetWakeTime = dashboardVm::setWakeTime,
-                                            onRequestExactAlarmSettings = {
-                                                context.startActivity(container.waterAlarmScheduler.buildExactAlarmPermissionIntent())
-                                            },
-                                            onStartStepListener = dashboardVm::startForegroundStepListener,
-                                            onRefreshPermissions = dashboardVm::refreshPermissionsState,
-                                            onNavigateToWorkout = { navigateTab(KinetixRoute.Workout) },
-                                            onNavigateToNutrition = { navigateTab(KinetixRoute.Nutrition) },
-                                            onNavigateToInsights = { navigateTab(KinetixRoute.Insights) },
-                                            onNavigateToProfile = { navigateTab(KinetixRoute.Settings) }
-                                        )
-                                    }
+                        AnimatedContent(
+                            targetState = currentRoute,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize(),
+                            transitionSpec = {
+                                if (reduceMotion) {
+                                    fadeIn(KinetixTokens.Motion.tabFadeTween(true)) togetherWith
+                                        fadeOut(KinetixTokens.Motion.tabFadeTween(true))
+                                } else {
+                                    val direction = if (tabIndexFor(targetState) >= tabIndexFor(initialState)) 1 else -1
+                                    val enter = fadeIn(
+                                        animationSpec = KinetixTokens.Motion.tabFadeTween(false)
+                                    ) + slideInHorizontally(
+                                        animationSpec = KinetixTokens.Motion.screenPushTween(false),
+                                        initialOffsetX = { width -> (width / 14) * direction }
+                                    )
+                                    val exit = fadeOut(
+                                        animationSpec = KinetixTokens.Motion.tabFadeTween(false)
+                                    ) + slideOutHorizontally(
+                                        animationSpec = KinetixTokens.Motion.screenPushTween(false),
+                                        targetOffsetX = { width -> -(width / 20) * direction }
+                                    )
+                                    enter togetherWith exit
+                                }
+                            },
+                            contentKey = { route -> tabIndexFor(route) },
+                            label = "kinetix_tab_transition"
+                        ) { route ->
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                saveableStateHolder.SaveableStateProvider(key = tabIndexFor(route)) {
+                                    when (route) {
+                                        KinetixRoute.Today -> {
+                                            val todayState by dashboardVm.uiState.collectAsStateWithLifecycle()
+                                            TodayScreen(
+                                                state = todayState,
+                                                onLogWater = dashboardVm::logWater,
+                                                onMarkWakeUpNow = dashboardVm::markWakeUpNow,
+                                                onSetWakeTime = dashboardVm::setWakeTime,
+                                                onRequestExactAlarmSettings = {
+                                                    context.startActivity(container.waterAlarmScheduler.buildExactAlarmPermissionIntent())
+                                                },
+                                                onStartStepListener = dashboardVm::startForegroundStepListener,
+                                                onRefreshPermissions = dashboardVm::refreshPermissionsState,
+                                                onEditCaloriesGoal = { kcal ->
+                                                    settingsVm.updateProfile(customKcalTarget = kcal)
+                                                },
+                                                onEditProteinGoal = { grams ->
+                                                    settingsVm.updateProfile(customProteinTargetG = grams)
+                                                },
+                                                onEditStepGoal = { steps ->
+                                                    settingsVm.updateProfile(stepGoal = steps)
+                                                },
+                                                onEditWaterGoal = { mlPerKg ->
+                                                    settingsVm.updateProfile(waterMlPerKg = mlPerKg)
+                                                },
+                                                onNavigateToWorkout = { navigateTab(KinetixRoute.Workout) },
+                                                onNavigateToNutrition = { navigateTab(KinetixRoute.Nutrition) },
+                                                onNavigateToInsights = { navigateTab(KinetixRoute.Insights) },
+                                                onNavigateToProfile = { navigateTab(KinetixRoute.Settings) }
+                                            )
+                                        }
 
-                                    KinetixRoute.Workout -> {
-                                        BackHandler(onBack = navigateBack)
-                                        val workoutState by workoutVm.uiState.collectAsStateWithLifecycle()
-                                        WorkoutScreen(
-                                            state = workoutState,
-                                            onRefreshMedia = workoutVm::refreshMediaBinding,
-                                            onOpenListenerSettings = {
-                                                context.startActivity(container.mediaControlRepository.buildNotificationListenerSettingsIntent())
-                                            },
-                                            onMediaPlayPause = workoutVm::mediaPlayPause,
-                                            onMediaPrevious = workoutVm::mediaPrevious,
-                                            onMediaNext = workoutVm::mediaNext,
-                                            onMediaSeekTo = workoutVm::mediaSeekTo,
-                                            onStartWorkout = workoutVm::startWorkout,
-                                            onFinishWorkout = workoutVm::finishWorkout,
-                                            onDiscardWorkout = workoutVm::discardWorkout,
-                                            onSelectActiveExercise = workoutVm::selectActiveExercise,
-                                            onUpdateExerciseConfig = workoutVm::updateExerciseSessionConfig,
-                                            onSkipActiveExercise = workoutVm::skipExerciseForToday,
-                                            onInspectExercise = workoutVm::inspectExerciseById,
-                                            onDismissExerciseInspect = workoutVm::dismissExerciseInspection,
-                                            onLogSet = workoutVm::logSet,
-                                            onDeleteSet = workoutVm::deleteSet,
-                                            onToggleRestPause = workoutVm::toggleRestTimerPause,
-                                            onAdjustRestTimer = workoutVm::adjustRestTimer,
-                                            onStopRestTimer = workoutVm::stopRestTimer,
-                                            onStartRestTimer = workoutVm::startRestTimer,
-                                            onSelectMuscleFilter = workoutVm::selectMuscleFilter,
-                                            onSelectHeadFilter = workoutVm::selectHeadFilter,
-                                            onPickerQueryChange = workoutVm::updatePickerQuery,
-                                            onAddAdHocExercise = workoutVm::addAdHocExerciseToToday,
-                                            onConfirmMakePermanent = workoutVm::confirmMakePermanent,
-                                            onDismissMakePermanent = workoutVm::dismissMakePermanent,
-                                            onAddSplitDay = workoutVm::addSplitDay,
-                                            onAddRestDay = workoutVm::addRestDay,
-                                            onUpdateSplitDay = workoutVm::updateSplitDay,
-                                            onReorderSplitExercises = workoutVm::reorderSplitExercises,
-                                            onDeleteSplitDay = workoutVm::deleteSplitDay,
-                                            onRemoveSplitExercise = workoutVm::removeExerciseFromSplit,
-                                            onAddExerciseToSplitDay = workoutVm::addExerciseToSplitDay,
-                                            onImportSplitText = workoutVm::importSplitText,
-                                            onApplySplitPreset = workoutVm::applySplitPreset,
-                                            onSelectSport = workoutVm::selectSport
-                                        )
-                                    }
+                                        KinetixRoute.Workout -> {
+                                            BackHandler(onBack = navigateBack)
+                                            WorkoutScreen(
+                                                state = workoutState,
+                                                onRefreshMedia = workoutVm::refreshMediaBinding,
+                                                onOpenListenerSettings = {
+                                                    context.startActivity(container.mediaControlRepository.buildNotificationListenerSettingsIntent())
+                                                },
+                                                onMediaPlayPause = workoutVm::mediaPlayPause,
+                                                onMediaPrevious = workoutVm::mediaPrevious,
+                                                onMediaNext = workoutVm::mediaNext,
+                                                onMediaSeekTo = workoutVm::mediaSeekTo,
+                                                onStartWorkout = workoutVm::startWorkout,
+                                                onFinishWorkout = workoutVm::finishWorkout,
+                                                onDiscardWorkout = workoutVm::discardWorkout,
+                                                onSelectActiveExercise = workoutVm::selectActiveExercise,
+                                                onUpdateExerciseConfig = workoutVm::updateExerciseSessionConfig,
+                                                onSkipActiveExercise = workoutVm::skipExerciseForToday,
+                                                onInspectExercise = workoutVm::inspectExerciseById,
+                                                onDismissExerciseInspect = workoutVm::dismissExerciseInspection,
+                                                onLogSet = workoutVm::logSet,
+                                                onUpdateLoggedSet = workoutVm::updateLoggedSet,
+                                                onDeleteSet = workoutVm::deleteSet,
+                                                onToggleRestPause = workoutVm::toggleRestTimerPause,
+                                                onAdjustRestTimer = workoutVm::adjustRestTimer,
+                                                onStopRestTimer = workoutVm::stopRestTimer,
+                                                onStartRestTimer = workoutVm::startRestTimer,
+                                                onSelectMuscleFilter = workoutVm::selectMuscleFilter,
+                                                onSelectHeadFilter = workoutVm::selectHeadFilter,
+                                                onPickerQueryChange = workoutVm::updatePickerQuery,
+                                                onAddAdHocExercise = workoutVm::addAdHocExerciseToToday,
+                                                onConfirmMakePermanent = workoutVm::confirmMakePermanent,
+                                                onDismissMakePermanent = workoutVm::dismissMakePermanent,
+                                                onAddSplitDay = workoutVm::addSplitDay,
+                                                onAddRestDay = workoutVm::addRestDay,
+                                                onUpdateSplitDay = workoutVm::updateSplitDay,
+                                                onDuplicateSplitDay = workoutVm::duplicateSplitDay,
+                                                onReorderSplitDays = workoutVm::reorderSplitDays,
+                                                onDeleteSplitDay = workoutVm::deleteSplitDay,
+                                                onReorderSplitExercises = workoutVm::reorderSplitExercises,
+                                                onRemoveSplitExercise = workoutVm::removeExerciseFromSplit,
+                                                onAddExerciseToSplitDay = workoutVm::addExerciseToSplitDay,
+                                                onDuplicateSplitExercise = workoutVm::duplicateSplitExercise,
+                                                onReplaceSplitExercise = workoutVm::replaceSplitExercise,
+                                                onMoveSplitExerciseToDay = workoutVm::moveSplitExerciseToDay,
+                                                onUpdateSplitExerciseDetails = workoutVm::updateSplitExerciseDetails,
+                                                onLinkSuperset = workoutVm::linkExercisesAsSuperset,
+                                                onUnlinkSuperset = workoutVm::unlinkSuperset,
+                                                onAddSplitSet = { id -> workoutVm.addSplitSet(id) },
+                                                onDuplicateSplitSet = workoutVm::duplicateSplitSet,
+                                                onUpdateSplitSet = workoutVm::updateSplitSet,
+                                                onDeleteSplitSet = workoutVm::deleteSplitSet,
+                                                onCreateCustomExercise = workoutVm::createCustomExercise,
+                                                onSaveExerciseOverride = workoutVm::saveExerciseOverride,
+                                                onResetExerciseOverride = workoutVm::resetExerciseOverride,
+                                                onOpenGoalProfiles = { showGoalProfilesSheet = true },
+                                                onImportSplitText = workoutVm::importSplitText,
+                                                onApplySplitPreset = workoutVm::applySplitPreset,
+                                                onSelectSport = workoutVm::selectSport
+                                            )
+                                        }
 
-                                    KinetixRoute.Nutrition -> {
-                                        BackHandler(onBack = navigateBack)
-                                        val nutritionState by nutritionVm.uiState.collectAsStateWithLifecycle()
-                                        NutritionScreen(
-                                            state = nutritionState,
-                                            onQueryChange = nutritionVm::onQueryChanged,
-                                            onRefreshSearch = nutritionVm::triggerImmediateRemoteSearch,
-                                            onLogFood = nutritionVm::logFood,
-                                            onAddCustomMealTotals = nutritionVm::addCustomMealTotals,
-                                            onAddCustomFoodPer100g = nutritionVm::addCustomFood,
-                                            onDeleteCustomFood = nutritionVm::deleteCustomFood,
-                                            onUpdateLog = nutritionVm::updateFoodLog,
-                                            onDeleteLog = nutritionVm::deleteLog
-                                        )
-                                    }
+                                        KinetixRoute.Nutrition -> {
+                                            BackHandler(onBack = navigateBack)
+                                            val nutritionState by nutritionVm.uiState.collectAsStateWithLifecycle()
+                                            NutritionScreen(
+                                                state = nutritionState,
+                                                onQueryChange = nutritionVm::onQueryChanged,
+                                                onRefreshSearch = nutritionVm::triggerImmediateRemoteSearch,
+                                                onLogFood = nutritionVm::logFood,
+                                                onAddCustomMealTotals = nutritionVm::addCustomMealTotals,
+                                                onAddCustomFoodPer100g = nutritionVm::addCustomFood,
+                                                onDeleteCustomFood = nutritionVm::deleteCustomFood,
+                                                onUpdateLog = nutritionVm::updateFoodLog,
+                                                onDeleteLog = nutritionVm::deleteLog
+                                            )
+                                        }
 
-                                    KinetixRoute.Insights -> {
-                                        BackHandler(onBack = navigateBack)
-                                        val todayState by dashboardVm.uiState.collectAsStateWithLifecycle()
-                                        val workoutState by workoutVm.uiState.collectAsStateWithLifecycle()
-                                        val progressPhotos by settingsVm.progressPhotos.collectAsStateWithLifecycle()
-                                        val cycleLogs by settingsVm.cycleLogs.collectAsStateWithLifecycle()
-                                        InsightsScreen(
-                                            todayState = todayState,
-                                            workoutState = workoutState,
-                                            progressPhotos = progressPhotos,
-                                            cycleLogs = cycleLogs,
-                                            onToggleCycleTracking = { enabled ->
-                                                settingsVm.updateProfile(trackCycle = enabled)
-                                            },
-                                            onAddProgressPhoto = settingsVm::addProgressPhoto,
-                                            onDeleteProgressPhoto = settingsVm::deleteProgressPhoto,
-                                            onLogCycle = settingsVm::logCycle,
-                                            onDeleteCycleLog = settingsVm::deleteCycleLog
-                                        )
-                                    }
+                                        KinetixRoute.Insights -> {
+                                            BackHandler(onBack = navigateBack)
+                                            val todayState by dashboardVm.uiState.collectAsStateWithLifecycle()
+                                            val progressPhotos by settingsVm.progressPhotos.collectAsStateWithLifecycle()
+                                            val cycleLogs by settingsVm.cycleLogs.collectAsStateWithLifecycle()
+                                            InsightsScreen(
+                                                todayState = todayState,
+                                                workoutState = workoutState,
+                                                progressPhotos = progressPhotos,
+                                                cycleLogs = cycleLogs,
+                                                onToggleCycleTracking = { enabled ->
+                                                    settingsVm.updateProfile(trackCycle = enabled)
+                                                },
+                                                onAddProgressPhoto = settingsVm::addProgressPhoto,
+                                                onDeleteProgressPhoto = settingsVm::deleteProgressPhoto,
+                                                onLogCycle = settingsVm::logCycle,
+                                                onDeleteCycleLog = settingsVm::deleteCycleLog
+                                            )
+                                        }
 
-                                    KinetixRoute.Settings -> {
-                                        BackHandler(onBack = navigateBack)
-                                        val profileState by settingsVm.profileState.collectAsStateWithLifecycle()
-                                        SettingsScreen(
-                                            profile = profileState,
-                                            onSaveAvatarBitmap = settingsVm::saveProfileAvatarBitmap,
-                                            onUpdateProfile = settingsVm::updateProfile,
-                                            onOpenExactAlarmSettings = {
-                                                context.startActivity(container.waterAlarmScheduler.buildExactAlarmPermissionIntent())
-                                            },
-                                            onOpenNotificationListenerSettings = {
-                                                context.startActivity(container.mediaControlRepository.buildNotificationListenerSettingsIntent())
-                                            },
-                                            canScheduleExactAlarms = canExactAlarm,
-                                            hasNotificationListener = hasMediaListener
-                                        )
+                                        KinetixRoute.Settings -> {
+                                            BackHandler(onBack = navigateBack)
+                                            SettingsScreen(
+                                                profile = profileState,
+                                                onSaveAvatarBitmap = settingsVm::saveProfileAvatarBitmap,
+                                                onUpdateProfile = settingsVm::updateProfile,
+                                                onOpenGoalProfiles = { showGoalProfilesSheet = true },
+                                                onOpenExactAlarmSettings = {
+                                                    context.startActivity(container.waterAlarmScheduler.buildExactAlarmPermissionIntent())
+                                                },
+                                                onOpenNotificationListenerSettings = {
+                                                    context.startActivity(container.mediaControlRepository.buildNotificationListenerSettingsIntent())
+                                                },
+                                                canScheduleExactAlarms = canExactAlarm,
+                                                hasNotificationListener = hasMediaListener,
+                                                reduceTransparency = reduceTransparencyPref,
+                                                onToggleReduceTransparency = { enabled ->
+                                                    reduceTransparencyPref = enabled
+                                                    uiPrefs.edit().putBoolean("reduce_transparency", enabled).apply()
+                                                },
+                                                ringColors = ringColorsPref,
+                                                onUpdateRingColors = { updated ->
+                                                    ringColorsPref = updated
+                                                    uiPrefs.edit()
+                                                        .putString("ring_color_calories", updated.calories.name)
+                                                        .putString("ring_color_protein", updated.protein.name)
+                                                        .putString("ring_color_steps", updated.steps.name)
+                                                        .putString("ring_color_water", updated.water.name)
+                                                        .apply()
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
 
-                if (!useRail) {
-                    AppleFloatingTabBar(
-                        currentRoute = currentRoute,
-                        onSelect = navigateTab,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(horizontal = KinetixTokens.Spacing.NavBarMargin, vertical = 10.dp)
-                    )
+                    if (!useRail) {
+                        AppleFloatingTabBar(
+                            currentRoute = currentRoute,
+                            onSelect = navigateTab,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(horizontal = KinetixTokens.Spacing.NavBarMargin, vertical = 10.dp)
+                        )
+                    }
                 }
             }
+        }
+
+        if (showGoalProfilesSheet && workoutState.goalProfiles.isNotEmpty()) {
+            GoalProfilesSheet(
+                profiles = workoutState.goalProfiles,
+                activeGoalKey = profileState.trainingGoal,
+                onSaveGoalProfile = workoutVm::saveGoalProfile,
+                onPreviewApplyGoal = workoutVm::previewGoalSwitch,
+                onDismiss = { showGoalProfilesSheet = false }
+            )
+        }
+
+        workoutState.pendingGoalDiff?.let { (targetGoal, diffItems) ->
+            GoalSwitchDiffDialog(
+                targetGoal = targetGoal,
+                diffItems = diffItems,
+                onConfirm = workoutVm::confirmGoalSwitch,
+                onDismiss = workoutVm::dismissGoalDiff
+            )
         }
     }
 }
@@ -448,60 +575,95 @@ private fun AppleFloatingTabBar(
     onSelect: (KinetixRoute) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
+    val reduceMotion = rememberReduceAnimations()
+    val reduceTransparency = rememberReduceTransparency()
+    val selectedIndex = tabIndexFor(currentRoute)
+
+    GlassSurface(
         modifier = modifier
             .fillMaxWidth()
             .widthIn(max = 560.dp),
-        shape = RoundedCornerShape(28.dp),
-        color = KinetixTokens.Colors.BlurredChrome,
-        border = BorderStroke(0.5.dp, KinetixTokens.Colors.Hairline)
+        shape = KinetixTokens.Radius.GlassFloatingShape,
+        variant = GlassVariant.Neutral,
+        shadowElevation = 10.dp
     ) {
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(KinetixTokens.Spacing.NavBarHeight)
                 .padding(horizontal = 6.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
+            contentAlignment = Alignment.CenterStart
         ) {
-            NAV_ITEMS.forEach { item ->
-                val selected = currentRoute == item.route
-                val interactionSource = remember { MutableInteractionSource() }
-                val tint = if (selected) item.activeAccent else KinetixTokens.Colors.TextSecondary
+            val count = NAV_ITEMS.size.coerceAtLeast(1)
+            val tabWidth = maxWidth / count
+            val tabWidthPx = with(LocalDensity.current) { tabWidth.toPx() }
+            val indicatorOffsetPx by animateFloatAsState(
+                targetValue = selectedIndex * tabWidthPx,
+                animationSpec = KinetixTokens.Motion.standardSpring(reduceMotion),
+                label = "tabGlassPill"
+            )
 
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(54.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .applePressScale(interactionSource = interactionSource)
-                        .clickable(
-                            interactionSource = interactionSource,
-                            indication = null,
-                            onClick = { onSelect(item.route) }
-                        )
-                        .testTag(item.tag),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
+            Box(
+                modifier = Modifier
+                    .width(tabWidth)
+                    .height(50.dp)
+                    .graphicsLayer { translationX = indicatorOffsetPx }
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(
+                        if (reduceTransparency) KinetixTokens.Colors.AccentSoft
+                        else KinetixTokens.Colors.GlassFillAccent
+                    )
+                    .border(
+                        width = 1.dp,
+                        color = KinetixTokens.Colors.Accent.copy(alpha = 0.28f),
+                        shape = RoundedCornerShape(22.dp)
+                    )
+            )
+
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                NAV_ITEMS.forEach { item ->
+                    val selected = currentRoute == item.route
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val tint = if (selected) item.activeAccent else KinetixTokens.Colors.TextSecondary
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(54.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .applePressScale(interactionSource = interactionSource)
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = null,
+                                onClick = { onSelect(item.route) }
+                            )
+                            .testTag(item.tag),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                            contentDescription = item.label,
-                            tint = tint,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = item.label,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                            ),
-                            color = tint,
-                            maxLines = 1
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = item.icon,
+                                contentDescription = item.label,
+                                tint = tint,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = item.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                ),
+                                color = tint,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }

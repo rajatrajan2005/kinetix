@@ -14,18 +14,23 @@ import com.example.domain.calculator.CycleCalculator
 import com.example.domain.calculator.CyclePhase
 import com.example.domain.calculator.MacroCalculator
 import com.example.domain.calculator.TrainingTuningCalculator
+import com.example.data.local.entity.UserProfileEntity
 import com.example.domain.model.ActivityLevel
 import com.example.domain.model.MealSlot
 import com.example.domain.model.NutritionGoal
+import com.example.domain.model.SetType
 import com.example.domain.model.Sex
 import com.example.domain.model.SplitPreset
 import com.example.domain.model.SportDiscipline
 import com.example.domain.model.TrainingGoal
+import com.example.domain.model.WeightUnit
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -51,7 +56,8 @@ class ExampleRobolectricTest {
             .addMigrations(
                 KinetixDatabase.MIGRATION_1_2,
                 KinetixDatabase.MIGRATION_2_3,
-                KinetixDatabase.MIGRATION_3_4
+                KinetixDatabase.MIGRATION_3_4,
+                KinetixDatabase.MIGRATION_4_5
             )
             .allowMainThreadQueries()
             .build()
@@ -235,13 +241,12 @@ class ExampleRobolectricTest {
             splitDao = db.splitDao(),
             workoutDao = db.workoutDao()
         )
-        // Simulate untouched legacy 4-day starter split before upgrade
+        // Simulate untouched legacy Push/Pull/Legs starter split before upgrade
         repo.importSplitFromText(
             """
-            Chest + Triceps: Barbell Bench Press
-            Back + Biceps: Pull-Up
-            Legs: Barbell Back Squat
-            Shoulders: Dumbbell Lateral Raise
+            Push (Chest / Delts / Triceps): Barbell Bench Press
+            Pull (Back / Rear Delts / Biceps): Pull-Up
+            Legs (Quads / Hamstrings / Calves): Barbell Back Squat
             """.trimIndent()
         )
         repo.repairSplitAndExerciseTags()
@@ -266,7 +271,8 @@ class ExampleRobolectricTest {
             )
         }
         assertTrue(db.splitDao().getExercisesForDay(days[6].id).isEmpty())
-        assertTrue(days[6].targetMusclesCsv.contains("Light walking"))
+        assertTrue(days[6].isRestDay)
+        assertTrue(days[6].notes.contains("Light walking"))
 
         // Verify per-exercise reps & Compound (150s) vs Isolation (75s) rest times
         val monday = db.splitDao().getExercisesForDay(days[0].id)
@@ -306,7 +312,8 @@ class ExampleRobolectricTest {
         repo.addRestDay()
         val withRest = repo.observeSplitDays().first()
         assertEquals(8, withRest.size)
-        assertEquals("Rest day", withRest.last().name)
+        assertEquals("Rest Day", withRest.last().name)
+        assertTrue(withRest.last().isRestDay)
 
         repo.ensureSportExercisesSeeded()
         val allExercises = repo.observeAllExercises().first()
@@ -336,5 +343,199 @@ class ExampleRobolectricTest {
         assertTrue(kotlin.math.abs(macros.targetKcal - (macros.tdeeKcal * 0.97)) <= 2.0)
         assertTrue(macros.carbsG > 0)
         assertTrue(macros.proteinG >= 157)
+    }
+
+    @Test
+    fun `split sets seed automatically and support inline add duplicate update and delete`() = runTest {
+        val repo = WorkoutRepository(
+            exerciseDao = db.exerciseDao(),
+            splitDao = db.splitDao(),
+            workoutDao = db.workoutDao()
+        )
+        repo.ensureStarterSplitIfEmpty()
+        repo.ensureSplitSetsSeeded()
+
+        val firstDay = repo.observeSplitDays().first().first()
+        val firstEx = db.splitDao().getExercisesForDay(firstDay.id).first()
+        val initialSets = repo.observeAllSplitSets().first().filter { it.splitExerciseId == firstEx.id }
+        assertTrue("Expected seeded split_sets for ${firstEx.exerciseName}", initialSets.isNotEmpty())
+
+        repo.addSplitSet(
+            splitExerciseId = firstEx.id,
+            setType = SetType.DROP.name,
+            targetReps = 15,
+            targetWeightKg = 50.0,
+            targetRpe = 9.0,
+            tempo = "3-1-1-0"
+        )
+        val afterAdd = repo.observeAllSplitSets().first().filter { it.splitExerciseId == firstEx.id }
+        assertEquals(initialSets.size + 1, afterAdd.size)
+        val addedSet = afterAdd.last()
+        assertEquals(SetType.DROP.name, addedSet.setType)
+        assertEquals(9.0, addedSet.targetRpe!!, 0.01)
+        assertEquals("3-1-1-0", addedSet.tempo)
+
+        repo.duplicateSplitSet(addedSet.id)
+        val afterDup = repo.observeAllSplitSets().first().filter { it.splitExerciseId == firstEx.id }
+        assertEquals(initialSets.size + 2, afterDup.size)
+
+        repo.updateSplitSet(addedSet.copy(setType = SetType.FAILURE.name, targetReps = 12, done = true))
+        val updated = repo.observeAllSplitSets().first().first { it.id == addedSet.id }
+        assertEquals(SetType.FAILURE.name, updated.setType)
+        assertEquals(12, updated.targetReps)
+        assertTrue(updated.done)
+
+        repo.deleteSplitSet(addedSet.id)
+        assertTrue(repo.observeAllSplitSets().first().none { it.id == addedSet.id })
+    }
+
+    @Test
+    fun `split days and exercises support reorder duplicate rest toggle replace move and superset`() = runTest {
+        val repo = WorkoutRepository(
+            exerciseDao = db.exerciseDao(),
+            splitDao = db.splitDao(),
+            workoutDao = db.workoutDao()
+        )
+        repo.applySplitPreset(SplitPreset.FOUR_DAY)
+        repo.repairSplitAndExerciseTags() // FOUR_DAY preset should not be overwritten
+
+        val days = repo.observeSplitDays().first()
+        assertEquals(4, days.size)
+
+        // Reorder days: swap day 0 and day 1
+        repo.reorderSplitDays(listOf(days[1].id, days[0].id, days[2].id, days[3].id))
+        val reordered = repo.observeSplitDays().first()
+        assertEquals(days[1].id, reordered[0].id)
+
+        // Duplicate day & toggle rest day
+        repo.duplicateSplitDay(reordered[0].id)
+        val withDup = repo.observeSplitDays().first()
+        assertEquals(5, withDup.size)
+        assertTrue(withDup.last().name.contains("Copy"))
+
+        val targetDay = withDup.last()
+        repo.toggleSplitDayRest(targetDay.id)
+        assertTrue(repo.observeSplitDays().first().first { it.id == targetDay.id }.isRestDay)
+
+        // Exercise duplicate, replace, move, superset link/unlink
+        val d0 = reordered[0]
+        val d1 = reordered[1]
+        val exList0 = db.splitDao().getExercisesForDay(d0.id)
+        assertTrue(exList0.size >= 2)
+
+        repo.linkSuperset(exList0[0].id, exList0[1].id)
+        val linked = db.splitDao().getExercisesForDay(d0.id)
+        assertNotNull(linked[0].supersetGroupId)
+        assertEquals(linked[0].supersetGroupId, linked[1].supersetGroupId)
+
+        repo.unlinkSuperset(linked[0].id)
+        val unlinked = db.splitDao().getExercisesForDay(d0.id)
+        assertNull(unlinked[0].supersetGroupId)
+        assertNull(unlinked[1].supersetGroupId)
+
+        val altEx = repo.observeAllExercises().first().last()
+        repo.replaceSplitExercise(unlinked[0].id, altEx)
+        assertEquals(altEx.name, db.splitDao().getExercisesForDay(d0.id).first { it.id == unlinked[0].id }.exerciseName)
+
+        repo.moveSplitExerciseToDay(unlinked[0].id, d1.id)
+        assertTrue(db.splitDao().getExercisesForDay(d1.id).any { it.id == unlinked[0].id })
+    }
+
+    @Test
+    fun `custom exercise creation and non destructive built in override work cleanly`() = runTest {
+        val repo = WorkoutRepository(
+            exerciseDao = db.exerciseDao(),
+            splitDao = db.splitDao(),
+            workoutDao = db.workoutDao()
+        )
+        val custom = repo.createCustomExercise(
+            name = "Single-Arm Landmine Press",
+            muscleGroup = "Shoulders",
+            muscleHead = "Front Delts",
+            secondaryMuscles = "Upper Chest, Triceps",
+            equipment = "Barbell",
+            mechanic = "Compound",
+            instructions = "Brace core and drive diagonally."
+        )
+        assertEquals(1, custom.isCustom)
+        assertTrue(repo.observeAllExercises().first().any { it.id == custom.id })
+
+        val builtIn = repo.observeAllExercises().first().first { it.isCustom == 0 }
+        val origName = builtIn.name
+        repo.saveExerciseOverride(
+            exerciseId = builtIn.id,
+            name = "$origName (Paused)",
+            muscleGroup = builtIn.muscleGroup,
+            muscleHead = builtIn.muscleHead,
+            secondaryMuscles = builtIn.secondaryMuscles,
+            equipment = builtIn.equipment,
+            mechanic = builtIn.mechanic,
+            instructions = "2-second pause at the bottom.",
+            defaultRestSeconds = 120
+        )
+        val overridden = repo.observeAllExercises().first().first { it.id == builtIn.id }
+        assertEquals("$origName (Paused)", overridden.name)
+        assertEquals("2-second pause at the bottom.", overridden.instructions)
+
+        repo.resetExerciseOverride(builtIn.id)
+        val reverted = repo.observeAllExercises().first().first { it.id == builtIn.id }
+        assertEquals(origName, reverted.name)
+    }
+
+    @Test
+    fun `goal profile switch diff preserves days and updates exercise prescriptions`() = runTest {
+        val repo = WorkoutRepository(
+            exerciseDao = db.exerciseDao(),
+            splitDao = db.splitDao(),
+            workoutDao = db.workoutDao()
+        )
+        repo.ensureGoalProfilesSeeded()
+        repo.ensureStarterSplitIfEmpty()
+
+        val profiles = repo.observeGoalProfiles().first()
+        val strength = profiles.first { it.goalKey == TrainingGoal.STRENGTH.name }
+        repo.saveGoalProfile(strength.copy(defaultSets = 5, repMin = 3, repMax = 5, restSeconds = 210))
+
+        val (targetProfile, diffs) = repo.computeGoalSwitchDiff(TrainingGoal.STRENGTH.name)
+        assertEquals(5, targetProfile.defaultSets)
+        assertTrue(diffs.isNotEmpty())
+
+        val dayCountBefore = repo.observeSplitDays().first().size
+        repo.applyGoalProfileToSplit(TrainingGoal.STRENGTH.name)
+        assertEquals(dayCountBefore, repo.observeSplitDays().first().size)
+
+        val firstDay = repo.observeSplitDays().first().first { !it.isRestDay }
+        val updatedEx = db.splitDao().getExercisesForDay(firstDay.id).first()
+        assertEquals(5, updatedEx.targetSets)
+        assertEquals(3, updatedEx.repMin)
+        assertEquals(5, updatedEx.repMax)
+        assertEquals(210, updatedEx.restSeconds)
+    }
+
+    @Test
+    fun `weight unit converts kg and lb accurately and profile v5 settings persist`() = runTest {
+        assertEquals(132.5, WeightUnit.LB.toDisplay(60.0), 0.01)
+        assertEquals(60.0, WeightUnit.KG.toDisplay(60.0), 0.01)
+        assertEquals(60.0, WeightUnit.LB.toKg(132.277), 0.1)
+        assertFalse(WeightUnit.KG == WeightUnit.LB)
+
+        db.userProfileDao().upsertProfile(
+            UserProfileEntity(
+                displayName = "Alex",
+                weightUnit = WeightUnit.LB.name,
+                defaultRestSeconds = 120,
+                hapticsEnabled = 0,
+                reduceMotionEnabled = 1,
+                customKcalTarget = 2450,
+                customProteinTargetG = 190
+            )
+        )
+        val saved = db.userProfileDao().getProfile()!!
+        assertEquals("LB", saved.weightUnit)
+        assertEquals(120, saved.defaultRestSeconds)
+        assertEquals(0, saved.hapticsEnabled)
+        assertEquals(1, saved.reduceMotionEnabled)
+        assertEquals(2450, saved.customKcalTarget)
+        assertEquals(190, saved.customProteinTargetG)
     }
 }

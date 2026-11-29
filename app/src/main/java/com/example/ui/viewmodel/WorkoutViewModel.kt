@@ -5,8 +5,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.entity.ExerciseEntity
+import com.example.data.local.entity.ExerciseOverrideEntity
+import com.example.data.local.entity.GoalRepProfileEntity
 import com.example.data.local.entity.SplitDayEntity
 import com.example.data.local.entity.SplitExerciseEntity
+import com.example.data.local.entity.SplitSetTemplateEntity
 import com.example.data.local.entity.UserProfileEntity
 import com.example.data.local.entity.WorkoutSessionEntity
 import com.example.data.local.entity.WorkoutSetEntity
@@ -16,9 +19,12 @@ import com.example.domain.calculator.TrainingTuningCalculator
 import com.example.domain.model.MuscleWeeklyVolume
 import com.example.domain.model.OverloadSuggestion
 import com.example.domain.model.SetRepPrescription
+import com.example.domain.model.SetType
+import com.example.domain.model.SplitGoalDiffItem
 import com.example.domain.model.SplitPreset
 import com.example.domain.model.SportDiscipline
 import com.example.domain.model.TrainingGoal
+import com.example.domain.model.WeightUnit
 import com.example.media.MediaControlRepository
 import com.example.media.MediaPlaybackUiState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -42,16 +48,23 @@ data class ExerciseSessionConfig(
     val weightStepKg: Double = 2.5,
     val autoStartRest: Boolean = true,
     val isWarmupNext: Boolean = false,
+    val nextSetType: SetType = SetType.WORKING,
+    val nextRpe: Double? = null,
+    val nextTempo: String = "",
     val note: String = ""
 )
 
 @Immutable
 data class ActiveExerciseBlock(
     val exerciseId: String,
+    val splitExerciseId: Long? = null,
     val exerciseName: String,
     val muscleGroup: String,
     val muscleHead: String,
     val isAdHoc: Boolean,
+    val supersetGroupId: String? = null,
+    val notes: String = "",
+    val templateSets: List<SplitSetTemplateEntity> = emptyList(),
     val loggedSets: List<WorkoutSetEntity>,
     val previousSets: List<WorkoutSetEntity>,
     val overloadSuggestion: OverloadSuggestion?,
@@ -71,11 +84,19 @@ data class RestTimerState(
 @Immutable
 data class WorkoutUiState(
     val trainingGoal: TrainingGoal = TrainingGoal.HYPERTROPHY,
+    val weightUnit: WeightUnit = WeightUnit.KG,
+    val defaultRestSeconds: Int = 90,
+    val hapticsEnabled: Boolean = true,
     val prescription: SetRepPrescription = TrainingTuningCalculator.prescriptionFor(TrainingGoal.HYPERTROPHY),
     val sportDiscipline: SportDiscipline = SportDiscipline.NONE,
     val sportRecommendedExercises: List<ExerciseEntity> = emptyList(),
     val splitDays: List<SplitDayEntity> = emptyList(),
     val splitExercisesByDay: Map<Long, List<SplitExerciseEntity>> = emptyMap(),
+    val splitSetsByExercise: Map<Long, List<SplitSetTemplateEntity>> = emptyMap(),
+    val goalProfiles: List<GoalRepProfileEntity> = emptyList(),
+    val overriddenExerciseIds: Set<String> = emptySet(),
+    val overridesMap: Map<String, ExerciseOverrideEntity> = emptyMap(),
+    val pendingGoalDiff: Pair<GoalRepProfileEntity, List<SplitGoalDiffItem>>? = null,
     val activeSession: WorkoutSessionEntity? = null,
     val activeBlocks: List<ActiveExerciseBlock> = emptyList(),
     val selectedActiveExerciseId: String? = null,
@@ -91,7 +112,8 @@ data class WorkoutUiState(
     val selectedMuscle: String = "",
     val selectedHead: String = "",
     val pickerQuery: String = "",
-    val filteredExercises: List<ExerciseEntity> = emptyList()
+    val filteredExercises: List<ExerciseEntity> = emptyList(),
+    val allExercises: List<ExerciseEntity> = emptyList()
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -110,6 +132,7 @@ class WorkoutViewModel(
     private val restTimerFlow = MutableStateFlow(RestTimerState())
     private val pendingPermanentFlow = MutableStateFlow<ExerciseEntity?>(null)
     private val inspectedExerciseFlow = MutableStateFlow<ExerciseEntity?>(null)
+    private val pendingGoalDiffFlow = MutableStateFlow<Pair<GoalRepProfileEntity, List<SplitGoalDiffItem>>?>(null)
 
     private val selectedMuscleFlow = MutableStateFlow("")
     private val selectedHeadFlow = MutableStateFlow("")
@@ -143,12 +166,28 @@ class WorkoutViewModel(
         SessionCustomState(adHoc, hidden, configs, selId, inspected)
     }
 
+    private val editMetadataFlow = combine(
+        workoutRepository.observeAllSplitSets(),
+        workoutRepository.observeGoalProfiles(),
+        workoutRepository.observeOverridesMap(),
+        pendingGoalDiffFlow
+    ) { sets, profiles, overridesMap, pendingDiff ->
+        EditMetaState(sets, profiles, overridesMap, pendingDiff)
+    }
+
     private data class SessionCustomState(
         val adHoc: List<ExerciseEntity>,
         val hiddenIds: Set<String>,
         val configs: Map<String, ExerciseSessionConfig>,
         val selectedActiveId: String?,
         val inspectedExercise: ExerciseEntity?
+    )
+
+    private data class EditMetaState(
+        val splitSets: List<SplitSetTemplateEntity>,
+        val goalProfiles: List<GoalRepProfileEntity>,
+        val overridesMap: Map<String, ExerciseOverrideEntity>,
+        val pendingGoalDiff: Pair<GoalRepProfileEntity, List<SplitGoalDiffItem>>?
     )
 
     val uiState: StateFlow<WorkoutUiState> = combine(
@@ -171,7 +210,8 @@ class WorkoutViewModel(
         selectedMuscleFlow,
         selectedHeadFlow,
         pickerQueryFlow,
-        workoutRepository.observeAllExercises()
+        workoutRepository.observeAllExercises(),
+        editMetadataFlow
     ) { arr ->
         val profile = arr[0] as UserProfileEntity
         @Suppress("UNCHECKED_CAST")
@@ -204,23 +244,45 @@ class WorkoutViewModel(
         val query = arr[18] as String
         @Suppress("UNCHECKED_CAST")
         val allExercises = arr[19] as List<ExerciseEntity>
+        val editMeta = arr[20] as EditMetaState
 
         val goal = runCatching { TrainingGoal.valueOf(profile.trainingGoal) }
             .getOrDefault(TrainingGoal.HYPERTROPHY)
+        val weightUnit = runCatching { WeightUnit.valueOf(profile.weightUnit) }
+            .getOrDefault(WeightUnit.KG)
         val sport = runCatching { SportDiscipline.valueOf(profile.sportType) }
             .getOrDefault(SportDiscipline.NONE)
         val sportExercises = workoutRepository.recommendedForSport(sport, allExercises)
-        val rx = TrainingTuningCalculator.prescriptionFor(goal)
+
+        val activeGoalProfile = editMeta.goalProfiles.firstOrNull { it.goalKey == goal.name }
+        val baseRx = TrainingTuningCalculator.prescriptionFor(goal)
+        val rx = if (activeGoalProfile != null) {
+            baseRx.copy(
+                sets = activeGoalProfile.defaultSets,
+                repMin = activeGoalProfile.repMin,
+                repMax = activeGoalProfile.repMax,
+                restSeconds = activeGoalProfile.restSeconds,
+                note = activeGoalProfile.notes.ifBlank { baseRx.note }
+            )
+        } else {
+            baseRx
+        }
+
         val byDay = splitExercises.groupBy { it.splitDayId }
+        val setsBySplitExercise = editMeta.splitSets.groupBy { it.splitExerciseId }
 
         val activeBlocks = if (activeSession != null) {
             val baseItems = byDay[activeSession.splitDayId].orEmpty().map {
                 ActiveStub(
                     id = it.exerciseId,
+                    splitExerciseId = it.id,
                     name = it.exerciseName,
                     muscleGroup = it.muscleGroup,
                     muscleHead = it.muscleHead,
                     isAdHoc = false,
+                    supersetGroupId = it.supersetGroupId,
+                    notes = it.notes,
+                    templateSets = setsBySplitExercise[it.id].orEmpty(),
                     targetSets = it.targetSets,
                     repMin = it.repMin,
                     repMax = it.repMax,
@@ -228,14 +290,31 @@ class WorkoutViewModel(
                 )
             }
             val adHocItems = customState.adHoc.map {
-                ActiveStub(it.id, it.name, it.muscleGroup, it.muscleHead, true)
+                ActiveStub(
+                    id = it.id,
+                    splitExerciseId = null,
+                    name = it.name,
+                    muscleGroup = it.muscleGroup,
+                    muscleHead = it.muscleHead,
+                    isAdHoc = true
+                )
             }
             val setExtraItems = activeSets
                 .filter { s ->
                     baseItems.none { it.id == s.exerciseId } && adHocItems.none { it.id == s.exerciseId }
                 }
                 .distinctBy { it.exerciseId }
-                .map { ActiveStub(it.exerciseId, it.exerciseName, it.muscleGroup, it.muscleHead, it.isAdHoc) }
+                .map {
+                    ActiveStub(
+                        id = it.exerciseId,
+                        splitExerciseId = null,
+                        name = it.exerciseName,
+                        muscleGroup = it.muscleGroup,
+                        muscleHead = it.muscleHead,
+                        isAdHoc = it.isAdHoc,
+                        supersetGroupId = it.supersetGroupId
+                    )
+                }
 
             (baseItems + adHocItems + setExtraItems)
                 .distinctBy { it.id }
@@ -246,24 +325,39 @@ class WorkoutViewModel(
                     val prevSets = prevData?.first.orEmpty()
                     val overload = prevData?.second
                     val nextIndex = sets.size
+                    val matchingTemplate = stub.templateSets.getOrNull(nextIndex)
                     val matchingPrev = prevSets.getOrNull(nextIndex) ?: prevSets.lastOrNull()
-                    val defaultWeight = overload?.takeIf { it.shouldIncrease }?.suggestedWeightKg
+                    val defaultWeight = matchingTemplate?.targetWeightKg?.takeIf { it > 0.0 }
+                        ?: overload?.takeIf { it.shouldIncrease }?.suggestedWeightKg
                         ?: matchingPrev?.weightKg
                         ?: 20.0
+                    val fallbackRest = if (profile.defaultRestSeconds > 0) profile.defaultRestSeconds else rx.restSeconds
                     val cfg = customState.configs[stub.id] ?: ExerciseSessionConfig(
                         targetSets = if (stub.targetSets > 0) stub.targetSets else rx.sets,
                         repMin = if (stub.repMin > 0) stub.repMin else rx.repMin,
                         repMax = if (stub.repMax > 0) stub.repMax else rx.repMax,
-                        restSeconds = if (stub.restSeconds > 0) stub.restSeconds else rx.restSeconds
+                        restSeconds = if (stub.restSeconds > 0) stub.restSeconds else fallbackRest,
+                        weightStepKg = if (weightUnit == WeightUnit.KG) 2.5 else 2.26796,
+                        nextSetType = matchingTemplate?.let {
+                            runCatching { SetType.valueOf(it.setType) }.getOrNull()
+                        } ?: SetType.WORKING,
+                        nextRpe = matchingTemplate?.targetRpe,
+                        nextTempo = matchingTemplate?.tempo ?: "",
+                        note = stub.notes
                     )
-                    val defaultReps = if (overload?.shouldIncrease == true) cfg.repMin else (matchingPrev?.reps ?: cfg.repMax)
+                    val defaultReps = matchingTemplate?.targetReps?.takeIf { it > 0 }
+                        ?: if (overload?.shouldIncrease == true) cfg.repMin else (matchingPrev?.reps ?: cfg.repMax)
 
                     ActiveExerciseBlock(
                         exerciseId = stub.id,
+                        splitExerciseId = stub.splitExerciseId,
                         exerciseName = stub.name,
                         muscleGroup = stub.muscleGroup,
                         muscleHead = stub.muscleHead,
                         isAdHoc = stub.isAdHoc,
+                        supersetGroupId = stub.supersetGroupId,
+                        notes = stub.notes,
+                        templateSets = stub.templateSets,
                         loggedSets = sets,
                         previousSets = prevSets,
                         overloadSuggestion = overload,
@@ -282,11 +376,19 @@ class WorkoutViewModel(
 
         WorkoutUiState(
             trainingGoal = goal,
+            weightUnit = weightUnit,
+            defaultRestSeconds = profile.defaultRestSeconds,
+            hapticsEnabled = profile.hapticsEnabled == 1,
             prescription = rx,
             sportDiscipline = sport,
             sportRecommendedExercises = sportExercises,
             splitDays = splitDays,
             splitExercisesByDay = byDay,
+            splitSetsByExercise = setsBySplitExercise,
+            goalProfiles = editMeta.goalProfiles,
+            overriddenExerciseIds = editMeta.overridesMap.keys,
+            overridesMap = editMeta.overridesMap,
+            pendingGoalDiff = editMeta.pendingGoalDiff,
             activeSession = activeSession,
             activeBlocks = activeBlocks,
             selectedActiveExerciseId = resolvedActiveId,
@@ -302,7 +404,8 @@ class WorkoutViewModel(
             selectedMuscle = selMuscle,
             selectedHead = selHead,
             pickerQuery = query,
-            filteredExercises = filteredExercises
+            filteredExercises = filteredExercises,
+            allExercises = allExercises
         )
     }.stateIn(
         scope = viewModelScope,
@@ -313,6 +416,7 @@ class WorkoutViewModel(
     init {
         viewModelScope.launch {
             workoutRepository.ensureSportExercisesSeeded()
+            workoutRepository.ensureGoalProfilesSeeded()
             workoutRepository.ensureStarterSplitIfEmpty()
             workoutRepository.repairSplitAndExerciseTags()
         }
@@ -320,10 +424,14 @@ class WorkoutViewModel(
 
     private data class ActiveStub(
         val id: String,
+        val splitExerciseId: Long?,
         val name: String,
         val muscleGroup: String,
         val muscleHead: String,
         val isAdHoc: Boolean,
+        val supersetGroupId: String? = null,
+        val notes: String = "",
+        val templateSets: List<SplitSetTemplateEntity> = emptyList(),
         val targetSets: Int = 0,
         val repMin: Int = 0,
         val repMax: Int = 0,
@@ -382,7 +490,12 @@ class WorkoutViewModel(
         hiddenExerciseIdsFlow.value = hiddenExerciseIdsFlow.value + exerciseId
     }
 
-    fun inspectExerciseById(exerciseId: String, fallbackName: String = "", fallbackMuscle: String = "", fallbackHead: String = "") {
+    fun inspectExerciseById(
+        exerciseId: String,
+        fallbackName: String = "",
+        fallbackMuscle: String = "",
+        fallbackHead: String = ""
+    ) {
         viewModelScope.launch {
             val fromDb = workoutRepository.getExerciseById(exerciseId)
             inspectedExerciseFlow.value = fromDb ?: ExerciseEntity(
@@ -412,7 +525,11 @@ class WorkoutViewModel(
         weightKg: Double,
         reps: Int,
         isAdHoc: Boolean,
-        isWarmup: Boolean = false
+        isWarmup: Boolean = false,
+        setType: SetType = if (isWarmup) SetType.WARMUP else SetType.WORKING,
+        targetRpe: Double? = null,
+        tempo: String = "",
+        supersetGroupId: String? = null
     ) {
         val sessionId = uiState.value.activeSession?.id ?: return
         val blockConfig = uiState.value.activeBlocks
@@ -431,16 +548,27 @@ class WorkoutViewModel(
                 setNumber = setNumber,
                 weightKg = weightKg,
                 reps = reps,
-                isWarmup = isWarmup,
-                isAdHoc = isAdHoc
+                isWarmup = isWarmup || setType == SetType.WARMUP,
+                isAdHoc = isAdHoc,
+                setType = setType.name,
+                targetRpe = targetRpe,
+                tempo = tempo,
+                supersetGroupId = supersetGroupId
             )
-            if (isWarmup && blockConfig != null) {
-                updateExerciseSessionConfig(exerciseId, blockConfig.copy(isWarmupNext = false))
+            if ((isWarmup || setType == SetType.WARMUP) && blockConfig != null) {
+                updateExerciseSessionConfig(
+                    exerciseId,
+                    blockConfig.copy(isWarmupNext = false, nextSetType = SetType.WORKING)
+                )
             }
             if (autoRest) {
                 startRestTimer(restSecs)
             }
         }
+    }
+
+    fun updateLoggedSet(set: WorkoutSetEntity) {
+        viewModelScope.launch { workoutRepository.updateLoggedSet(set) }
     }
 
     fun deleteSet(setId: Long) {
@@ -559,7 +687,7 @@ class WorkoutViewModel(
     fun addAdHocExerciseToToday(exercise: ExerciseEntity) {
         viewModelScope.launch {
             if (uiState.value.activeSession == null) {
-                val firstDay = uiState.value.splitDays.firstOrNull()
+                val firstDay = uiState.value.splitDays.firstOrNull { !it.isRestDay } ?: uiState.value.splitDays.firstOrNull()
                 if (firstDay != null) {
                     workoutRepository.startSession(firstDay, uiState.value.trainingGoal)
                 }
@@ -576,10 +704,10 @@ class WorkoutViewModel(
 
     fun confirmMakePermanent(exercise: ExerciseEntity) {
         val splitDayId = uiState.value.activeSession?.splitDayId
-            ?: uiState.value.splitDays.firstOrNull()?.id
+            ?: uiState.value.splitDays.firstOrNull { !it.isRestDay }?.id
             ?: return
         viewModelScope.launch {
-            workoutRepository.addExerciseToSplitDay(splitDayId, exercise)
+            workoutRepository.addExerciseToSplitDay(splitDayId, exercise, uiState.value.trainingGoal)
             pendingPermanentFlow.value = null
         }
     }
@@ -588,24 +716,83 @@ class WorkoutViewModel(
         pendingPermanentFlow.value = null
     }
 
-    fun addExerciseToSplitDay(splitDayId: Long, exercise: ExerciseEntity) {
-        viewModelScope.launch { workoutRepository.addExerciseToSplitDay(splitDayId, exercise) }
-    }
+    // ---- SPLIT DAY EDITING ----
 
-    fun removeExerciseFromSplit(splitExerciseId: Long) {
-        viewModelScope.launch { workoutRepository.removeExerciseFromSplit(splitExerciseId) }
-    }
-
-    fun addSplitDay(name: String, muscles: String) {
-        viewModelScope.launch { workoutRepository.addSplitDay(name, muscles) }
+    fun addSplitDay(name: String, muscles: String, isRestDay: Boolean = false, notes: String = "") {
+        viewModelScope.launch { workoutRepository.addSplitDay(name, muscles, isRestDay, notes) }
     }
 
     fun addRestDay() {
         viewModelScope.launch { workoutRepository.addRestDay() }
     }
 
-    fun updateSplitDay(dayId: Long, name: String, muscles: String) {
-        viewModelScope.launch { workoutRepository.updateSplitDay(dayId, name, muscles) }
+    fun updateSplitDay(dayId: Long, name: String, muscles: String, notes: String = "", isRestDay: Boolean? = null) {
+        viewModelScope.launch { workoutRepository.updateSplitDay(dayId, name, muscles, notes, isRestDay) }
+    }
+
+    fun toggleSplitDayRest(dayId: Long) {
+        viewModelScope.launch { workoutRepository.toggleSplitDayRest(dayId) }
+    }
+
+    fun duplicateSplitDay(dayId: Long) {
+        viewModelScope.launch { workoutRepository.duplicateSplitDay(dayId) }
+    }
+
+    fun reorderSplitDays(orderedDayIds: List<Long>) {
+        viewModelScope.launch { workoutRepository.reorderSplitDays(orderedDayIds) }
+    }
+
+    fun deleteSplitDay(dayId: Long) {
+        viewModelScope.launch { workoutRepository.deleteSplitDay(dayId) }
+    }
+
+    // ---- SPLIT EXERCISE & SUPERSET EDITING ----
+
+    fun addExerciseToSplitDay(splitDayId: Long, exercise: ExerciseEntity) {
+        viewModelScope.launch {
+            workoutRepository.addExerciseToSplitDay(splitDayId, exercise, uiState.value.trainingGoal)
+        }
+    }
+
+    fun removeExerciseFromSplit(splitExerciseId: Long) {
+        viewModelScope.launch { workoutRepository.removeExerciseFromSplit(splitExerciseId) }
+    }
+
+    fun duplicateSplitExercise(splitExerciseId: Long) {
+        viewModelScope.launch { workoutRepository.duplicateSplitExercise(splitExerciseId) }
+    }
+
+    fun replaceSplitExercise(splitExerciseId: Long, newExercise: ExerciseEntity) {
+        viewModelScope.launch { workoutRepository.replaceSplitExercise(splitExerciseId, newExercise) }
+    }
+
+    fun moveSplitExerciseToDay(splitExerciseId: Long, targetDayId: Long) {
+        viewModelScope.launch { workoutRepository.moveSplitExerciseToDay(splitExerciseId, targetDayId) }
+    }
+
+    fun updateSplitExerciseDetails(
+        splitExerciseId: Long,
+        name: String,
+        muscleGroup: String,
+        muscleHead: String,
+        secondaryMusclesCsv: String,
+        equipment: String,
+        notes: String,
+        restSeconds: Int
+    ) {
+        viewModelScope.launch {
+            workoutRepository.updateSplitExerciseDetails(
+                splitExerciseId, name, muscleGroup, muscleHead, secondaryMusclesCsv, equipment, notes, restSeconds
+            )
+        }
+    }
+
+    fun linkExercisesAsSuperset(firstSplitExerciseId: Long, secondSplitExerciseId: Long) {
+        viewModelScope.launch { workoutRepository.linkSuperset(firstSplitExerciseId, secondSplitExerciseId) }
+    }
+
+    fun unlinkSuperset(splitExerciseId: Long) {
+        viewModelScope.launch { workoutRepository.unlinkSuperset(splitExerciseId) }
     }
 
     fun moveSplitExercise(splitDayId: Long, splitExerciseId: Long, moveUp: Boolean) {
@@ -616,8 +803,119 @@ class WorkoutViewModel(
         viewModelScope.launch { workoutRepository.reorderSplitExercises(splitDayId, orderedExerciseIds) }
     }
 
-    fun deleteSplitDay(dayId: Long) {
-        viewModelScope.launch { workoutRepository.deleteSplitDay(dayId) }
+    // ---- SPLIT SET TEMPLATE EDITING ----
+
+    fun addSplitSet(
+        splitExerciseId: Long,
+        setType: SetType = SetType.WORKING,
+        targetReps: Int? = null,
+        targetWeightKg: Double? = null,
+        targetRpe: Double? = null,
+        tempo: String = ""
+    ) {
+        viewModelScope.launch {
+            workoutRepository.addSplitSet(
+                splitExerciseId = splitExerciseId,
+                setType = setType.name,
+                targetReps = targetReps,
+                targetWeightKg = targetWeightKg,
+                targetRpe = targetRpe,
+                tempo = tempo
+            )
+        }
+    }
+
+    fun duplicateSplitSet(setId: Long) {
+        viewModelScope.launch { workoutRepository.duplicateSplitSet(setId) }
+    }
+
+    fun updateSplitSet(set: SplitSetTemplateEntity) {
+        viewModelScope.launch { workoutRepository.updateSplitSet(set) }
+    }
+
+    fun deleteSplitSet(setId: Long) {
+        viewModelScope.launch { workoutRepository.deleteSplitSet(setId) }
+    }
+
+    // ---- EXERCISE LIBRARY: CUSTOM & BUILT-IN OVERRIDES ----
+
+    fun createCustomExercise(
+        name: String,
+        muscleGroup: String,
+        muscleHead: String,
+        secondaryMuscles: String = "",
+        equipment: String = "Barbell",
+        mechanic: String = "Compound",
+        instructions: String = "",
+        addToSplitDayId: Long? = null
+    ) {
+        viewModelScope.launch {
+            val created = workoutRepository.createCustomExercise(
+                name, muscleGroup, muscleHead, secondaryMuscles, equipment, mechanic, instructions
+            )
+            if (addToSplitDayId != null) {
+                workoutRepository.addExerciseToSplitDay(addToSplitDayId, created, uiState.value.trainingGoal)
+            }
+        }
+    }
+
+    fun saveExerciseOverride(
+        exerciseId: String,
+        name: String,
+        muscleGroup: String,
+        muscleHead: String,
+        secondaryMuscles: String,
+        equipment: String,
+        mechanic: String,
+        instructions: String,
+        defaultRestSeconds: Int
+    ) {
+        viewModelScope.launch {
+            workoutRepository.saveExerciseOverride(
+                exerciseId, name, muscleGroup, muscleHead, secondaryMuscles, equipment, mechanic, instructions, defaultRestSeconds
+            )
+        }
+    }
+
+    fun resetExerciseOverride(exerciseId: String) {
+        viewModelScope.launch { workoutRepository.resetExerciseOverride(exerciseId) }
+    }
+
+    // ---- GOAL PROFILES & PREVIEW DIFF ----
+
+    fun saveGoalProfile(profile: GoalRepProfileEntity) {
+        viewModelScope.launch { workoutRepository.saveGoalProfile(profile) }
+    }
+
+    fun previewGoalSwitch(goalKey: String) {
+        viewModelScope.launch {
+            pendingGoalDiffFlow.value = workoutRepository.computeGoalSwitchDiff(goalKey)
+        }
+    }
+
+    fun confirmGoalSwitch() {
+        val pending = pendingGoalDiffFlow.value ?: return
+        val goalKey = pending.first.goalKey
+        viewModelScope.launch {
+            val goalEnum = runCatching { TrainingGoal.valueOf(goalKey) }.getOrDefault(TrainingGoal.HYPERTROPHY)
+            val goalPreset = TrainingTuningCalculator.recommendedTargetsFor(goalEnum)
+            val cur = userProfileRepository.getProfileOnce()
+            userProfileRepository.saveProfile(
+                cur.copy(
+                    trainingGoal = goalEnum.name,
+                    nutritionGoal = goalPreset.nutritionGoal.name,
+                    proteinPerKg = goalPreset.proteinPerKg,
+                    waterMlPerKg = goalPreset.waterMlPerKg,
+                    stepGoal = goalPreset.stepGoal
+                )
+            )
+            workoutRepository.applyGoalProfileToSplit(goalKey)
+            pendingGoalDiffFlow.value = null
+        }
+    }
+
+    fun dismissGoalDiff() {
+        pendingGoalDiffFlow.value = null
     }
 
     fun importSplitText(rawText: String) {

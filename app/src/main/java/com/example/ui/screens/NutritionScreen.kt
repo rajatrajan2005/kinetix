@@ -4,7 +4,6 @@ import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,17 +26,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Restaurant
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Restaurant
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -62,7 +58,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.local.entity.FoodItemCacheEntity
@@ -81,6 +76,9 @@ import com.example.ui.components.ShimmerListPlaceholder
 import com.example.ui.components.StatChip
 import com.example.ui.components.applePressScale
 import com.example.ui.theme.KinetixTokens
+import com.example.ui.theme.LocalHapticsEnabled
+import com.example.ui.theme.LocalRingColors
+import com.example.ui.theme.performKinetixHaptic
 import com.example.ui.viewmodel.NutritionUiState
 import kotlin.math.roundToInt
 
@@ -121,6 +119,7 @@ fun NutritionScreen(
     onDeleteLog: (Long) -> Unit
 ) {
     val view = LocalView.current
+    val hapticsEnabled = LocalHapticsEnabled.current
     val listState = rememberLazyListState()
     val navInsetBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val bottomClearance = KinetixTokens.Spacing.NavBarClearance + navInsetBottom
@@ -158,8 +157,8 @@ fun NutritionScreen(
                         PrimaryButton(
                             text = "Quick Custom",
                             onClick = { showCustomSheet = true },
-                            icon = Icons.Rounded.Add,
-                            containerColor = KinetixTokens.Colors.Calories,
+                            icon = Icons.Outlined.Add,
+                            containerColor = KinetixTokens.Colors.Accent,
                             contentColor = KinetixTokens.Colors.TextPrimary,
                             modifier = Modifier.testTag("add_custom_food_btn")
                         )
@@ -168,6 +167,7 @@ fun NutritionScreen(
             }
 
             item(key = "ring_summary") {
+                val ringColors = LocalRingColors.current
                 Card {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -177,7 +177,7 @@ fun NutritionScreen(
                             consumedKcal = state.consumedKcal,
                             targetKcal = state.targets.targetKcal,
                             size = 120.dp,
-                            accentColor = KinetixTokens.Colors.Calories
+                            accentColor = ringColors.calories.base
                         )
                         Spacer(Modifier.width(16.dp))
                         Column(
@@ -188,7 +188,7 @@ fun NutritionScreen(
                                 label = "Protein",
                                 consumedG = state.consumedProteinG,
                                 targetG = state.targets.proteinG,
-                                color = KinetixTokens.Colors.Protein
+                                color = ringColors.protein.base
                             )
                             MacroProgressRow(
                                 label = "Carbs",
@@ -240,8 +240,8 @@ fun NutritionScreen(
                             )
                             StatChip(
                                 text = "${state.todayLogs.size} items · ${state.consumedKcal} kcal",
-                                foregroundColor = KinetixTokens.Colors.Calories,
-                                backgroundColor = KinetixTokens.Colors.CaloriesMutedBg
+                                foregroundColor = KinetixTokens.Colors.Accent,
+                                backgroundColor = KinetixTokens.Colors.AccentSoft
                             )
                         }
                     }
@@ -250,9 +250,9 @@ fun NutritionScreen(
                         item(key = "empty_logs") {
                             Card {
                                 EmptyState(
-                                    icon = Icons.Rounded.Restaurant,
+                                    icon = Icons.Outlined.Restaurant,
                                     message = "No meals logged today yet.",
-                                    accentColor = KinetixTokens.Colors.Calories,
+                                    accentColor = KinetixTokens.Colors.Accent,
                                     actionLabel = "Log food",
                                     onAction = { showCustomSheet = true }
                                 )
@@ -265,7 +265,7 @@ fun NutritionScreen(
                             val dismissState = rememberSwipeToDismissBoxState(
                                 confirmValueChange = { value ->
                                     if (value == SwipeToDismissBoxValue.EndToStart) {
-                                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                        view.performKinetixHaptic(hapticsEnabled, HapticFeedbackConstants.LONG_PRESS)
                                         onDeleteLog(log.id)
                                         true
                                     } else false
@@ -281,14 +281,14 @@ fun NutritionScreen(
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .clip(KinetixTokens.Radius.CardShape)
-                                            .background(KinetixTokens.Colors.StatusLowBg)
+                                            .background(KinetixTokens.Colors.DestructiveSoft)
                                             .padding(horizontal = 20.dp),
                                         contentAlignment = Alignment.CenterEnd
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.Delete,
+                                            imageVector = Icons.Outlined.DeleteOutline,
                                             contentDescription = "Delete logged meal",
-                                            tint = KinetixTokens.Colors.StatusLowFg
+                                            tint = KinetixTokens.Colors.Destructive
                                         )
                                     }
                                 }
@@ -315,8 +315,8 @@ fun NutritionScreen(
                                                 )
                                                 StatChip(
                                                     text = log.mealSlot,
-                                                    foregroundColor = KinetixTokens.Colors.Calories,
-                                                    backgroundColor = KinetixTokens.Colors.CaloriesMutedBg
+                                                    foregroundColor = KinetixTokens.Colors.Accent,
+                                                    backgroundColor = KinetixTokens.Colors.AccentSoft
                                                 )
                                             }
                                             Spacer(Modifier.height(4.dp))
@@ -333,7 +333,7 @@ fun NutritionScreen(
                                                 .testTag("edit_food_log_${log.id}")
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.Edit,
+                                                imageVector = Icons.Outlined.Edit,
                                                 contentDescription = "Edit meal",
                                                 tint = KinetixTokens.Colors.TextSecondary
                                             )
@@ -356,8 +356,8 @@ fun NutritionScreen(
                                         onClick = { selectedSlot = slot },
                                         label = { Text(slot.label) },
                                         colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = KinetixTokens.Colors.CaloriesMutedBg,
-                                            selectedLabelColor = KinetixTokens.Colors.Calories
+                                            selectedContainerColor = KinetixTokens.Colors.AccentSoft,
+                                            selectedLabelColor = KinetixTokens.Colors.Accent
                                         )
                                     )
                                 }
@@ -365,11 +365,11 @@ fun NutritionScreen(
                             OutlinedTextField(
                                 value = state.query,
                                 onValueChange = onQueryChange,
-                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                                 trailingIcon = {
                                     if (state.query.isNotBlank()) {
                                         TextButton(onClick = onRefreshSearch) {
-                                            Text("Sync", color = KinetixTokens.Colors.Calories)
+                                            Text("Sync", color = KinetixTokens.Colors.Accent)
                                         }
                                     }
                                 },
@@ -384,7 +384,7 @@ fun NutritionScreen(
                                 Text(
                                     text = state.remoteError,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = KinetixTokens.Colors.StatusLowFg
+                                    color = KinetixTokens.Colors.Destructive
                                 )
                             }
                         }
@@ -405,13 +405,13 @@ fun NutritionScreen(
                         item(key = "empty_search") {
                             Card {
                                 EmptyState(
-                                    icon = Icons.Rounded.Search,
+                                    icon = Icons.Outlined.Search,
                                     message = if (state.query.isBlank()) {
                                         "Type a food name to search Open Food Facts."
                                     } else {
                                         "No cached matches for \"${state.query}\"."
                                     },
-                                    accentColor = KinetixTokens.Colors.Calories,
+                                    accentColor = KinetixTokens.Colors.Accent,
                                     actionLabel = if (state.query.isNotBlank()) "Sync" else "Custom",
                                     onAction = {
                                         if (state.query.isNotBlank()) onRefreshSearch() else showCustomSheet = true
@@ -426,7 +426,7 @@ fun NutritionScreen(
                                 onSelect = {
                                     val isTotalCustom = food.barcodeOrKey.startsWith("custom_total_")
                                     if (isTotalCustom) {
-                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        view.performKinetixHaptic(hapticsEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
                                         onLogFood(food, 100.0, selectedSlot)
                                         activeTab = NutritionTab.TODAY
                                     } else {
@@ -452,7 +452,7 @@ fun NutritionScreen(
                                     color = KinetixTokens.Colors.TextPrimary
                                 )
                                 TextButton(onClick = { showCustomSheet = true }) {
-                                    Text("+ New Custom", color = KinetixTokens.Colors.Calories)
+                                    Text("+ New Custom", color = KinetixTokens.Colors.Accent)
                                 }
                             }
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -462,8 +462,8 @@ fun NutritionScreen(
                                         onClick = { selectedSlot = slot },
                                         label = { Text("Log to ${slot.label}") },
                                         colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = KinetixTokens.Colors.CaloriesMutedBg,
-                                            selectedLabelColor = KinetixTokens.Colors.Calories
+                                            selectedContainerColor = KinetixTokens.Colors.AccentSoft,
+                                            selectedLabelColor = KinetixTokens.Colors.Accent
                                         )
                                     )
                                 }
@@ -475,9 +475,9 @@ fun NutritionScreen(
                         item(key = "empty_custom_foods") {
                             Card {
                                 EmptyState(
-                                    icon = Icons.Rounded.BookmarkBorder,
+                                    icon = Icons.Outlined.BookmarkBorder,
                                     message = "No saved custom foods yet.",
-                                    accentColor = KinetixTokens.Colors.Calories,
+                                    accentColor = KinetixTokens.Colors.Accent,
                                     actionLabel = "Create",
                                     onAction = { showCustomSheet = true }
                                 )
@@ -514,7 +514,7 @@ fun NutritionScreen(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Surface(
                                             onClick = {
-                                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                                view.performKinetixHaptic(hapticsEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
                                                 if (isTotalCustom) {
                                                     onLogFood(food, 100.0, selectedSlot)
                                                     activeTab = NutritionTab.TODAY
@@ -523,7 +523,7 @@ fun NutritionScreen(
                                                 }
                                             },
                                             shape = KinetixTokens.Radius.PillShape,
-                                            color = KinetixTokens.Colors.CaloriesMutedBg,
+                                            color = KinetixTokens.Colors.AccentSoft,
                                             modifier = Modifier
                                                 .height(40.dp)
                                                 .applePressScale()
@@ -535,7 +535,7 @@ fun NutritionScreen(
                                                 Text(
                                                     text = "Log",
                                                     style = MaterialTheme.typography.labelLarge,
-                                                    color = KinetixTokens.Colors.Calories
+                                                    color = KinetixTokens.Colors.Accent
                                                 )
                                             }
                                         }
@@ -544,7 +544,7 @@ fun NutritionScreen(
                                             modifier = Modifier.size(48.dp)
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.Delete,
+                                                imageVector = Icons.Outlined.DeleteOutline,
                                                 contentDescription = "Delete custom food",
                                                 tint = KinetixTokens.Colors.TextSecondary
                                             )
@@ -583,7 +583,7 @@ fun NutritionScreen(
                 TextButton(onClick = { showCustomSheet = true }) {
                     Text(
                         text = "+ Custom",
-                        color = KinetixTokens.Colors.Calories,
+                        color = KinetixTokens.Colors.Accent,
                         style = MaterialTheme.typography.labelLarge
                     )
                 }
@@ -614,8 +614,8 @@ fun NutritionScreen(
                             onClick = { slot = s },
                             label = { Text(s.label) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = KinetixTokens.Colors.CaloriesMutedBg,
-                                selectedLabelColor = KinetixTokens.Colors.Calories
+                                selectedContainerColor = KinetixTokens.Colors.AccentSoft,
+                                selectedLabelColor = KinetixTokens.Colors.Accent
                             )
                         )
                     }
@@ -673,11 +673,12 @@ fun NutritionScreen(
                             logToEdit = null
                         },
                         shape = KinetixTokens.Radius.ControlShape,
+                        border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
                     ) {
-                        Text("Delete", color = KinetixTokens.Colors.StatusLowFg)
+                        Text("Delete", color = KinetixTokens.Colors.Destructive)
                     }
                     PrimaryButton(
                         text = "Save Changes",
@@ -694,7 +695,7 @@ fun NutritionScreen(
                             )
                             logToEdit = null
                         },
-                        containerColor = KinetixTokens.Colors.Calories,
+                        containerColor = KinetixTokens.Colors.Accent,
                         contentColor = KinetixTokens.Colors.TextPrimary,
                         modifier = Modifier.weight(1f)
                     )
@@ -728,7 +729,7 @@ fun NutritionScreen(
                         foodToLog = null
                         activeTab = NutritionTab.TODAY
                     },
-                    containerColor = KinetixTokens.Colors.Calories,
+                    containerColor = KinetixTokens.Colors.Accent,
                     contentColor = KinetixTokens.Colors.TextPrimary,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -878,6 +879,7 @@ fun NutritionScreen(
                     OutlinedButton(
                         onClick = { submitCustom(false) },
                         shape = KinetixTokens.Radius.ControlShape,
+                        border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
@@ -888,7 +890,7 @@ fun NutritionScreen(
                     PrimaryButton(
                         text = "Save & Log",
                         onClick = { submitCustom(true) },
-                        containerColor = KinetixTokens.Colors.Calories,
+                        containerColor = KinetixTokens.Colors.Accent,
                         contentColor = KinetixTokens.Colors.TextPrimary,
                         modifier = Modifier
                             .weight(1f)
@@ -932,9 +934,9 @@ private fun FoodCacheRowCard(
                 )
             }
             Icon(
-                imageVector = Icons.Rounded.Add,
+                imageVector = Icons.Outlined.Add,
                 contentDescription = "Log ${food.name}",
-                tint = KinetixTokens.Colors.Calories
+                tint = KinetixTokens.Colors.Accent
             )
         }
     }

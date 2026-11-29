@@ -9,12 +9,7 @@ import kotlin.math.roundToInt
 
 /**
  * Pure deterministic calculator for Mifflin-St Jeor BMR, TDEE, and daily macro targets.
- * - Cut: TDEE - 15% to 20% (configurable via cutDeficitPct, default 0.175)
- * - Maintain: TDEE
- * - Bulk: TDEE + 10%
- * - Protein: 1.6 - 2.2 g/kg bodyweight (default 2.0)
- * - Fat: >= 0.8 g/kg bodyweight
- * - Carbs: remaining calories / 4
+ * Supports optional user overrides for calorie and protein targets.
  */
 object MacroCalculator {
 
@@ -26,7 +21,9 @@ object MacroCalculator {
         activityLevel: ActivityLevel,
         nutritionGoal: NutritionGoal,
         cutDeficitPct: Double = 0.175,
-        proteinPerKg: Double = 2.0
+        proteinPerKg: Double = 2.0,
+        customKcalTarget: Int = 0,
+        customProteinTargetG: Int = 0
     ): MacroTargets {
         val safeAge = age.coerceIn(14, 100)
         val safeHeight = heightCm.coerceIn(120.0, 240.0)
@@ -46,8 +43,16 @@ object MacroCalculator {
             NutritionGoal.BULK -> tdee * 1.10
         }
 
-        val targetKcal = max(1200, adjustedKcal.roundToInt())
-        val proteinG = (safeWeight * safeProteinPerKg).roundToInt()
+        val targetKcal = if (customKcalTarget > 0) {
+            customKcalTarget.coerceIn(1000, 8000)
+        } else {
+            max(1200, adjustedKcal.roundToInt())
+        }
+        val proteinG = if (customProteinTargetG > 0) {
+            customProteinTargetG.coerceIn(40, 450)
+        } else {
+            (safeWeight * safeProteinPerKg).roundToInt()
+        }
         val fatG = (safeWeight * 0.8).roundToInt()
 
         val proteinAndFatKcal = (proteinG * 4) + (fatG * 9)

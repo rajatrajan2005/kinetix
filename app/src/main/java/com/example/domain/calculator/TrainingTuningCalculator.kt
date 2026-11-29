@@ -2,13 +2,12 @@ package com.example.domain.calculator
 
 import com.example.data.local.entity.WorkoutSetEntity
 import com.example.domain.model.MuscleWeeklyVolume
+import com.example.domain.model.NutritionGoal
 import com.example.domain.model.OverloadSuggestion
 import com.example.domain.model.SetRepPrescription
 import com.example.domain.model.TrainingGoal
 import com.example.domain.model.VolumeStatus
 import kotlin.math.round
-
-import com.example.domain.model.NutritionGoal
 
 @androidx.compose.runtime.Immutable
 data class GoalBiometricTargets(
@@ -63,6 +62,13 @@ object TrainingTuningCalculator {
             stepGoal = 12000,
             summaryNote = "High-carb maintenance · 1.7 g/kg protein · 35 ml/kg water · 12k steps"
         )
+        TrainingGoal.CUSTOM -> GoalBiometricTargets(
+            nutritionGoal = NutritionGoal.MAINTAIN,
+            proteinPerKg = 2.0,
+            waterMlPerKg = 33.0,
+            stepGoal = 9000,
+            summaryNote = "Custom rep prescription · customizable macros & hydration"
+        )
     }
 
     fun prescriptionFor(goal: TrainingGoal): SetRepPrescription = when (goal) {
@@ -101,6 +107,13 @@ object TrainingTuningCalculator {
             restSeconds = 60,
             note = "Metabolic conditioning · short rest"
         )
+        TrainingGoal.CUSTOM -> SetRepPrescription(
+            sets = 3,
+            repMin = 8,
+            repMax = 12,
+            restSeconds = 90,
+            note = "User-defined custom sets & rep range"
+        )
     }
 
     /**
@@ -130,7 +143,7 @@ object TrainingTuningCalculator {
             OverloadSuggestion(
                 shouldIncrease = false,
                 suggestedWeightKg = lastTopWeight,
-                reason = "Match ${lastTopWeight} kg and push toward $repMax reps"
+                reason = "Match $lastTopWeight kg and push toward $repMax reps"
             )
         }
     }

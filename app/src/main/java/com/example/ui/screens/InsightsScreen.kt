@@ -31,11 +31,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AddAPhoto
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FitnessCenter
-import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.outlined.AddAPhoto
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.FitnessCenter
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.entity.CycleLogEntity
 import com.example.data.local.entity.ProgressPhotoEntity
 import com.example.domain.calculator.CycleCalculator
+import com.example.domain.model.WeightUnit
 import com.example.ui.components.AppleCollapsedNavBar
 import com.example.ui.components.AppleLargeTitleHeader
 import com.example.ui.components.BarEntry
@@ -77,6 +78,7 @@ import com.example.ui.components.StatChip
 import com.example.ui.components.WeeklyHardSetsChart
 import com.example.ui.components.applePressScale
 import com.example.ui.theme.KinetixTokens
+import com.example.ui.theme.LocalRingColors
 import com.example.ui.viewmodel.TodayUiState
 import com.example.ui.viewmodel.WorkoutUiState
 import java.time.Instant
@@ -100,6 +102,9 @@ fun InsightsScreen(
     val listState = rememberLazyListState()
     val navInsetBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val bottomClearance = KinetixTokens.Spacing.NavBarClearance + navInsetBottom
+    val weightUnit = remember(todayState.profile.weightUnit) {
+        runCatching { WeightUnit.valueOf(todayState.profile.weightUnit) }.getOrDefault(WeightUnit.KG)
+    }
 
     val dateFormatter = remember { DateTimeFormatter.ofPattern("MMM d · HH:mm") }
     val dayFmt = remember { DateTimeFormatter.ofPattern("MMM d") }
@@ -117,12 +122,12 @@ fun InsightsScreen(
 
     val pieColors = remember {
         listOf(
-            KinetixTokens.Colors.Workout,
-            KinetixTokens.Colors.Calories,
-            KinetixTokens.Colors.Hydration,
-            KinetixTokens.Colors.Fat,
-            KinetixTokens.Colors.StatusInRangeFg,
-            KinetixTokens.Colors.Cycle
+            KinetixTokens.Colors.Accent,
+            KinetixTokens.Colors.TextPrimary,
+            KinetixTokens.Colors.Carbs,
+            KinetixTokens.Colors.TextSecondary,
+            KinetixTokens.Colors.AccentPressed,
+            KinetixTokens.Colors.TextTertiary
         )
     }
 
@@ -139,16 +144,18 @@ fun InsightsScreen(
             }
     }
 
+    val ringColors = LocalRingColors.current
     val macroPieSlices = remember(
         todayState.consumedProteinG,
         todayState.consumedCarbsG,
-        todayState.consumedFatG
+        todayState.consumedFatG,
+        ringColors
     ) {
         val pKcal = (todayState.consumedProteinG * 4.0).toFloat()
         val cKcal = (todayState.consumedCarbsG * 4.0).toFloat()
         val fKcal = (todayState.consumedFatG * 9.0).toFloat()
         listOf(
-            PieSliceData("Protein", pKcal, "${todayState.consumedProteinG.toInt()}g", KinetixTokens.Colors.Protein),
+            PieSliceData("Protein", pKcal, "${todayState.consumedProteinG.toInt()}g", ringColors.protein.base),
             PieSliceData("Carbs", cKcal, "${todayState.consumedCarbsG.toInt()}g", KinetixTokens.Colors.Carbs),
             PieSliceData("Fat", fKcal, "${todayState.consumedFatG.toInt()}g", KinetixTokens.Colors.Fat)
         )
@@ -313,7 +320,7 @@ fun InsightsScreen(
                                 )
                             },
                             shape = KinetixTokens.Radius.PillShape,
-                            color = KinetixTokens.Colors.HydrationMutedBg,
+                            color = KinetixTokens.Colors.AccentSoft,
                             modifier = Modifier
                                 .height(40.dp)
                                 .applePressScale()
@@ -324,16 +331,16 @@ fun InsightsScreen(
                                 modifier = Modifier.padding(horizontal = 14.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.AddAPhoto,
+                                    imageVector = Icons.Outlined.AddAPhoto,
                                     contentDescription = null,
-                                    tint = KinetixTokens.Colors.Hydration,
+                                    tint = KinetixTokens.Colors.Accent,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     text = "Add",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = KinetixTokens.Colors.Hydration
+                                    color = KinetixTokens.Colors.Accent
                                 )
                             }
                         }
@@ -342,9 +349,9 @@ fun InsightsScreen(
                     Spacer(Modifier.height(12.dp))
                     if (progressPhotos.isEmpty()) {
                         EmptyState(
-                            icon = Icons.Rounded.PhotoLibrary,
+                            icon = Icons.Outlined.PhotoLibrary,
                             message = "No progress photos yet.",
-                            accentColor = KinetixTokens.Colors.Hydration,
+                            accentColor = KinetixTokens.Colors.Accent,
                             actionLabel = "Add photo",
                             onAction = {
                                 progressPhotoPicker.launch(
@@ -357,8 +364,8 @@ fun InsightsScreen(
                             items(progressPhotos, key = { it.id }) { photo ->
                                 Surface(
                                     shape = RoundedCornerShape(16.dp),
-                                    color = KinetixTokens.Colors.NestedSurface,
-                                    border = BorderStroke(0.5.dp, KinetixTokens.Colors.Hairline),
+                                    color = KinetixTokens.Colors.Surface2,
+                                    border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator),
                                     modifier = Modifier
                                         .width(136.dp)
                                         .applePressScale()
@@ -377,7 +384,7 @@ fun InsightsScreen(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .height(136.dp)
-                                                    .background(KinetixTokens.Colors.NestedSurface),
+                                                    .background(KinetixTokens.Colors.Surface2),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Text("Photo", color = KinetixTokens.Colors.TextSecondary)
@@ -387,10 +394,10 @@ fun InsightsScreen(
                                             Text(
                                                 text = photo.weekLabel,
                                                 style = MaterialTheme.typography.labelLarge,
-                                                color = KinetixTokens.Colors.Hydration
+                                                color = KinetixTokens.Colors.Accent
                                             )
                                             Text(
-                                                text = "${photo.weightKgSnapshot} kg · ${LocalDate.ofEpochDay(photo.dateEpochDay).format(dayFmt)}",
+                                                text = "${weightUnit.formatValue(photo.weightKgSnapshot)} · ${LocalDate.ofEpochDay(photo.dateEpochDay).format(dayFmt)}",
                                                 style = MaterialTheme.typography.labelMedium,
                                                 color = KinetixTokens.Colors.TextSecondary
                                             )
@@ -417,9 +424,9 @@ fun InsightsScreen(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Favorite,
+                                    imageVector = Icons.Outlined.FavoriteBorder,
                                     contentDescription = null,
-                                    tint = KinetixTokens.Colors.Cycle
+                                    tint = KinetixTokens.Colors.Accent
                                 )
                                 Spacer(Modifier.width(10.dp))
                                 Column {
@@ -444,7 +451,10 @@ fun InsightsScreen(
                                 onCheckedChange = onToggleCycleTracking,
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = KinetixTokens.Colors.TextPrimary,
-                                    checkedTrackColor = KinetixTokens.Colors.Cycle
+                                    checkedTrackColor = KinetixTokens.Colors.Accent,
+                                    uncheckedThumbColor = KinetixTokens.Colors.TextSecondary,
+                                    uncheckedTrackColor = KinetixTokens.Colors.Surface2,
+                                    uncheckedBorderColor = KinetixTokens.Colors.Separator
                                 ),
                                 modifier = Modifier.testTag("insights_cycle_switch")
                             )
@@ -455,8 +465,8 @@ fun InsightsScreen(
                             if (cycleSummary != null) {
                                 Surface(
                                     shape = KinetixTokens.Radius.NestedShape,
-                                    color = KinetixTokens.Colors.CycleMutedBg,
-                                    border = BorderStroke(0.5.dp, KinetixTokens.Colors.Cycle.copy(alpha = 0.4f))
+                                    color = KinetixTokens.Colors.AccentSoft,
+                                    border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Accent.copy(alpha = 0.4f))
                                 ) {
                                     Column(
                                         modifier = Modifier
@@ -471,7 +481,7 @@ fun InsightsScreen(
                                             Text(
                                                 text = "Day ${cycleSummary.cycleDay} · ${cycleSummary.phase.label}",
                                                 style = MaterialTheme.typography.titleMedium,
-                                                color = KinetixTokens.Colors.Cycle
+                                                color = KinetixTokens.Colors.Accent
                                             )
                                             Text(
                                                 text = "Next ${cycleSummary.predictedNextDateLabel} (${cycleSummary.daysUntilNextPeriod}d)",
@@ -501,7 +511,7 @@ fun InsightsScreen(
                                 PrimaryButton(
                                     text = "Log Period",
                                     onClick = { showLogPeriodSheet = true },
-                                    containerColor = KinetixTokens.Colors.Cycle,
+                                    containerColor = KinetixTokens.Colors.Accent,
                                     contentColor = KinetixTokens.Colors.TextPrimary,
                                     modifier = Modifier.testTag("log_period_btn")
                                 )
@@ -536,7 +546,7 @@ fun InsightsScreen(
                                             modifier = Modifier.size(48.dp)
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.Delete,
+                                                imageVector = Icons.Outlined.DeleteOutline,
                                                 contentDescription = "Delete cycle log",
                                                 tint = KinetixTokens.Colors.TextSecondary
                                             )
@@ -562,9 +572,9 @@ fun InsightsScreen(
                 item(key = "no_sessions") {
                     Card {
                         EmptyState(
-                            icon = Icons.Rounded.FitnessCenter,
+                            icon = Icons.Outlined.FitnessCenter,
                             message = "Finish a workout to log session history.",
-                            accentColor = KinetixTokens.Colors.Workout
+                            accentColor = KinetixTokens.Colors.Accent
                         )
                     }
                 }
@@ -594,8 +604,8 @@ fun InsightsScreen(
                         Spacer(Modifier.height(4.dp))
                         StatChip(
                             text = "${sets.size} sets · ${session.trainingGoalSnapshot}",
-                            foregroundColor = KinetixTokens.Colors.Workout,
-                            backgroundColor = KinetixTokens.Colors.WorkoutMutedBg
+                            foregroundColor = KinetixTokens.Colors.Accent,
+                            backgroundColor = KinetixTokens.Colors.AccentSoft
                         )
                     }
                 }
@@ -612,7 +622,9 @@ fun InsightsScreen(
     pendingPhotoUri?.let { uri ->
         val nextWeekNum = progressPhotos.size + 1
         var weekLabel by remember(uri) { mutableStateOf("Week $nextWeekNum") }
-        var weightText by remember(uri) { mutableStateOf(todayState.profile.weightKg.toString()) }
+        var weightText by remember(uri, weightUnit) {
+            mutableStateOf(weightUnit.formatShort(todayState.profile.weightKg))
+        }
         var notes by remember(uri) { mutableStateOf("") }
 
         BottomSheet(
@@ -631,7 +643,7 @@ fun InsightsScreen(
                 OutlinedTextField(
                     value = weightText,
                     onValueChange = { weightText = it.filter { c -> c.isDigit() || c == '.' } },
-                    label = { Text("Weight (kg)") },
+                    label = { Text("Weight (${weightUnit.label})") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -645,16 +657,22 @@ fun InsightsScreen(
                 PrimaryButton(
                     text = "Save Photo",
                     onClick = {
+                        val parsedDisplay = weightText.toDoubleOrNull()
+                        val kgSnapshot = if (parsedDisplay != null) {
+                            weightUnit.toKg(parsedDisplay)
+                        } else {
+                            todayState.profile.weightKg
+                        }
                         onAddProgressPhoto(
                             uri,
                             weekLabel,
-                            weightText.toDoubleOrNull() ?: todayState.profile.weightKg,
+                            kgSnapshot,
                             notes
                         )
                         pendingPhotoUri = null
                     },
-                    containerColor = KinetixTokens.Colors.Hydration,
-                    contentColor = KinetixTokens.Colors.OnHydration,
+                    containerColor = KinetixTokens.Colors.Accent,
+                    contentColor = KinetixTokens.Colors.TextPrimary,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(12.dp))
@@ -664,7 +682,7 @@ fun InsightsScreen(
 
     previewPhoto?.let { photo ->
         BottomSheet(
-            title = "${photo.weekLabel} · ${photo.weightKgSnapshot} kg",
+            title = "${photo.weekLabel} · ${weightUnit.formatValue(photo.weightKgSnapshot)}",
             onDismiss = { previewPhoto = null }
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -680,7 +698,7 @@ fun InsightsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(220.dp)
-                            .background(KinetixTokens.Colors.NestedSurface),
+                            .background(KinetixTokens.Colors.Surface2),
                         contentAlignment = Alignment.Center
                     ) {
                         Text("Photo unavailable", color = KinetixTokens.Colors.TextSecondary)
@@ -703,16 +721,17 @@ fun InsightsScreen(
                             previewPhoto = null
                         },
                         shape = KinetixTokens.Radius.ControlShape,
+                        border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
                     ) {
-                        Text("Delete", color = KinetixTokens.Colors.StatusLowFg)
+                        Text("Delete", color = KinetixTokens.Colors.Destructive)
                     }
                     PrimaryButton(
                         text = "Done",
                         onClick = { previewPhoto = null },
-                        containerColor = KinetixTokens.Colors.NestedSurface,
+                        containerColor = KinetixTokens.Colors.Surface2,
                         contentColor = KinetixTokens.Colors.TextPrimary,
                         modifier = Modifier.weight(1f)
                     )
@@ -743,8 +762,8 @@ fun InsightsScreen(
                             onClick = { daysAgo = d },
                             label = { Text(label) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = KinetixTokens.Colors.CycleMutedBg,
-                                selectedLabelColor = KinetixTokens.Colors.Cycle
+                                selectedContainerColor = KinetixTokens.Colors.AccentSoft,
+                                selectedLabelColor = KinetixTokens.Colors.Accent
                             )
                         )
                     }
@@ -757,8 +776,8 @@ fun InsightsScreen(
                             onClick = { flow = option },
                             label = { Text(option) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = KinetixTokens.Colors.CycleMutedBg,
-                                selectedLabelColor = KinetixTokens.Colors.Cycle
+                                selectedContainerColor = KinetixTokens.Colors.AccentSoft,
+                                selectedLabelColor = KinetixTokens.Colors.Accent
                             )
                         )
                     }
@@ -774,8 +793,8 @@ fun InsightsScreen(
                             },
                             label = { Text(sym) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = KinetixTokens.Colors.CycleMutedBg,
-                                selectedLabelColor = KinetixTokens.Colors.Cycle
+                                selectedContainerColor = KinetixTokens.Colors.AccentSoft,
+                                selectedLabelColor = KinetixTokens.Colors.Accent
                             )
                         )
                     }
@@ -794,7 +813,7 @@ fun InsightsScreen(
                         onLogCycle(startDay, null, flow, selectedSymptoms.joinToString(", "), notes)
                         showLogPeriodSheet = false
                     },
-                    containerColor = KinetixTokens.Colors.Cycle,
+                    containerColor = KinetixTokens.Colors.Accent,
                     contentColor = KinetixTokens.Colors.TextPrimary,
                     modifier = Modifier.fillMaxWidth()
                 )

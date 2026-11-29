@@ -17,11 +17,14 @@ import com.example.data.local.dao.WaterDao
 import com.example.data.local.dao.WorkoutDao
 import com.example.data.local.entity.CycleLogEntity
 import com.example.data.local.entity.ExerciseEntity
+import com.example.data.local.entity.ExerciseOverrideEntity
 import com.example.data.local.entity.FoodItemCacheEntity
 import com.example.data.local.entity.FoodLogEntity
+import com.example.data.local.entity.GoalRepProfileEntity
 import com.example.data.local.entity.ProgressPhotoEntity
 import com.example.data.local.entity.SplitDayEntity
 import com.example.data.local.entity.SplitExerciseEntity
+import com.example.data.local.entity.SplitSetTemplateEntity
 import com.example.data.local.entity.StepRecordEntity
 import com.example.data.local.entity.UserProfileEntity
 import com.example.data.local.entity.WaterLogEntity
@@ -32,9 +35,12 @@ import com.example.data.local.entity.WorkoutSetEntity
 @Database(
     entities = [
         ExerciseEntity::class,
+        ExerciseOverrideEntity::class,
+        GoalRepProfileEntity::class,
         UserProfileEntity::class,
         SplitDayEntity::class,
         SplitExerciseEntity::class,
+        SplitSetTemplateEntity::class,
         WorkoutSessionEntity::class,
         WorkoutSetEntity::class,
         FoodItemCacheEntity::class,
@@ -45,7 +51,7 @@ import com.example.data.local.entity.WorkoutSetEntity
         ProgressPhotoEntity::class,
         CycleLogEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class KinetixDatabase : RoomDatabase() {
@@ -96,6 +102,85 @@ abstract class KinetixDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `user_profile` ADD COLUMN `weightUnit` TEXT NOT NULL DEFAULT 'KG'")
+                db.execSQL("ALTER TABLE `user_profile` ADD COLUMN `defaultRestSeconds` INTEGER NOT NULL DEFAULT 90")
+                db.execSQL("ALTER TABLE `user_profile` ADD COLUMN `hapticsEnabled` INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE `user_profile` ADD COLUMN `reduceMotionEnabled` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `user_profile` ADD COLUMN `customKcalTarget` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `user_profile` ADD COLUMN `customProteinTargetG` INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL("ALTER TABLE `split_days` ADD COLUMN `notes` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `split_days` ADD COLUMN `isRestDay` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE `split_days` SET `isRestDay` = 1 WHERE LOWER(`name`) LIKE '%rest%' AND id NOT IN (SELECT DISTINCT splitDayId FROM `split_exercises`)")
+
+                db.execSQL("ALTER TABLE `split_exercises` ADD COLUMN `secondaryMusclesCsv` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `split_exercises` ADD COLUMN `equipment` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `split_exercises` ADD COLUMN `notes` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `split_exercises` ADD COLUMN `supersetGroupId` TEXT")
+                db.execSQL("ALTER TABLE `split_exercises` ADD COLUMN `isCustom` INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL("ALTER TABLE `workout_sets` ADD COLUMN `setType` TEXT NOT NULL DEFAULT 'WORKING'")
+                db.execSQL("ALTER TABLE `workout_sets` ADD COLUMN `targetRpe` REAL")
+                db.execSQL("ALTER TABLE `workout_sets` ADD COLUMN `tempo` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `workout_sets` ADD COLUMN `supersetGroupId` TEXT")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `split_sets` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `splitExerciseId` INTEGER NOT NULL,
+                        `sortOrder` INTEGER NOT NULL,
+                        `setType` TEXT NOT NULL,
+                        `targetReps` INTEGER NOT NULL,
+                        `targetWeightKg` REAL NOT NULL,
+                        `targetRpe` REAL,
+                        `tempo` TEXT NOT NULL,
+                        `done` INTEGER NOT NULL,
+                        `actualReps` INTEGER NOT NULL,
+                        `actualWeightKg` REAL NOT NULL,
+                        FOREIGN KEY(`splitExerciseId`) REFERENCES `split_exercises`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_split_sets_splitExerciseId` ON `split_sets` (`splitExerciseId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `exercise_overrides` (
+                        `exerciseId` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `muscleGroup` TEXT NOT NULL,
+                        `muscleHead` TEXT NOT NULL,
+                        `secondaryMuscles` TEXT NOT NULL,
+                        `equipment` TEXT NOT NULL,
+                        `mechanic` TEXT NOT NULL,
+                        `instructions` TEXT NOT NULL,
+                        `defaultRestSeconds` INTEGER NOT NULL,
+                        `updatedAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`exerciseId`)
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `goal_rep_profiles` (
+                        `goalKey` TEXT NOT NULL,
+                        `label` TEXT NOT NULL,
+                        `defaultSets` INTEGER NOT NULL,
+                        `repMin` INTEGER NOT NULL,
+                        `repMax` INTEGER NOT NULL,
+                        `restSeconds` INTEGER NOT NULL,
+                        `notes` TEXT NOT NULL,
+                        PRIMARY KEY(`goalKey`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var instance: KinetixDatabase? = null
 
@@ -110,7 +195,7 @@ abstract class KinetixDatabase : RoomDatabase() {
                 appContext,
                 KinetixDatabase::class.java,
                 DB_NAME
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
             val hasAsset = runCatching {
                 appContext.assets.open(ASSET_DB_PATH).use { true }
             }.getOrDefault(false)

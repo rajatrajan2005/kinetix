@@ -24,14 +24,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BluetoothAudio
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.Speaker
+import androidx.compose.material.icons.outlined.BluetoothAudio
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.SkipNext
+import androidx.compose.material.icons.outlined.Speaker
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -44,18 +44,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.media.AudioOutputKind
 import com.example.media.MediaPlaybackUiState
 import com.example.ui.theme.KinetixTokens
+import com.example.ui.theme.LocalRingColors
 import com.example.ui.theme.rememberReduceAnimations
 
 /**
@@ -64,9 +66,9 @@ import com.example.ui.theme.rememberReduceAnimations
 @Suppress("UNUSED_PARAMETER")
 @Composable
 fun KinetixAmbientBackdrop(
-    primaryOrb: Color = KinetixTokens.Colors.Workout,
-    secondaryOrb: Color = KinetixTokens.Colors.Hydration,
-    tertiaryOrb: Color = KinetixTokens.Colors.Calories,
+    primaryOrb: Color = KinetixTokens.Colors.Accent,
+    secondaryOrb: Color = KinetixTokens.Colors.Accent,
+    tertiaryOrb: Color = KinetixTokens.Colors.Accent,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
@@ -79,13 +81,13 @@ fun KinetixAmbientBackdrop(
 }
 
 /**
- * Clean elevated Apple Fitness surface wrapper delegating to Card.
+ * Clean elevated flat Apple Fitness surface wrapper delegating to Card.
  */
 @Suppress("UNUSED_PARAMETER")
 @Composable
 fun KinetixCard(
     modifier: Modifier = Modifier,
-    containerColor: Color = KinetixTokens.Colors.CardSurface,
+    containerColor: Color = KinetixTokens.Colors.Surface,
     borderColor: Color? = null,
     accentGlow: Color? = null,
     onClick: (() -> Unit)? = null,
@@ -94,7 +96,7 @@ fun KinetixCard(
     Card(
         modifier = modifier,
         containerColor = containerColor,
-        borderColor = borderColor ?: KinetixTokens.Colors.Hairline,
+        borderColor = borderColor ?: KinetixTokens.Colors.Separator,
         onClick = onClick,
         content = content
     )
@@ -109,7 +111,7 @@ fun CalorieRingGauge(
     targetKcal: Int,
     modifier: Modifier = Modifier,
     size: Dp = 128.dp,
-    accentColor: Color = KinetixTokens.Colors.Calories
+    accentColor: Color = LocalRingColors.current.calories.base
 ) {
     val reduceMotion = rememberReduceAnimations()
     val rawProgress = if (targetKcal > 0) consumedKcal.toFloat() / targetKcal.toFloat() else 0f
@@ -120,14 +122,16 @@ fun CalorieRingGauge(
         animationSpec = KinetixTokens.Motion.standardSpring(reduceMotion),
         label = "kcalRemaining"
     )
-    val ringColor = if (over > 0) KinetixTokens.Colors.StatusLowFg else accentColor
+    val ringColor = if (over > 0) KinetixTokens.Colors.Destructive else accentColor
 
     RingProgress(
         progress = rawProgress,
         color = ringColor,
         modifier = modifier,
         size = size,
-        strokeWidth = 11.dp
+        strokeWidth = 11.dp,
+        trackColor = KinetixTokens.Colors.ringTrack(ringColor),
+        useAccentGradient = true
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
@@ -138,7 +142,7 @@ fun CalorieRingGauge(
             Text(
                 text = if (over > 0) "kcal over" else "kcal left",
                 style = MaterialTheme.typography.labelMedium,
-                color = ringColor
+                color = KinetixTokens.Colors.TextSecondary
             )
         }
     }
@@ -162,6 +166,11 @@ fun MacroProgressRow(
         animationSpec = KinetixTokens.Motion.ringSpring(reduceMotion),
         label = "macro_$label"
     )
+    val trackColor = if (color == KinetixTokens.Colors.Carbs || color == KinetixTokens.Colors.Fat) {
+        KinetixTokens.Colors.Separator.copy(alpha = 0.55f)
+    } else {
+        KinetixTokens.Colors.ringTrack(color)
+    }
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -194,12 +203,17 @@ fun MacroProgressRow(
                 .fillMaxWidth()
                 .height(6.dp)
                 .clip(CircleShape)
-                .background(color.copy(alpha = 0.18f))
+                .background(trackColor)
         ) {
+            val scale = animatedProgress.coerceAtLeast(if (consumedG > 0) 0.03f else 0f)
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(animatedProgress.coerceAtLeast(if (consumedG > 0) 0.03f else 0f))
+                    .fillMaxWidth()
                     .height(6.dp)
+                    .graphicsLayer {
+                        scaleX = scale
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                    }
                     .clip(CircleShape)
                     .background(color)
             )
@@ -210,11 +224,11 @@ fun MacroProgressRow(
 @Composable
 private fun CompactAudioBadge(mediaState: MediaPlaybackUiState) {
     val icon = when (mediaState.audioOutputKind) {
-        AudioOutputKind.BLUETOOTH -> Icons.Rounded.BluetoothAudio
-        AudioOutputKind.WIRED -> Icons.Rounded.Headphones
-        AudioOutputKind.SPEAKER -> Icons.Rounded.Speaker
+        AudioOutputKind.BLUETOOTH -> Icons.Outlined.BluetoothAudio
+        AudioOutputKind.WIRED -> Icons.Outlined.Headphones
+        AudioOutputKind.SPEAKER -> Icons.Outlined.Speaker
     }
-    val tint = if (mediaState.isHeadsetConnected) KinetixTokens.Colors.Hydration else KinetixTokens.Colors.TextSecondary
+    val tint = if (mediaState.isHeadsetConnected) KinetixTokens.Colors.Accent else KinetixTokens.Colors.TextSecondary
 
     Row(
         modifier = Modifier.testTag("audio_output_badge"),
@@ -250,17 +264,11 @@ fun MiniMediaPlayerBar(
     onNext: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onOpenListenerSettings: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    useGlass: Boolean = false
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("workout_mini_player"),
-        shape = RoundedCornerShape(16.dp),
-        color = KinetixTokens.Colors.CardSurface,
-        border = BorderStroke(0.5.dp, KinetixTokens.Colors.Hairline)
-    ) {
+    val barContent: @Composable () -> Unit = {
         if (!mediaState.hasListenerAccess) {
             Row(
                 modifier = Modifier
@@ -284,11 +292,11 @@ fun MiniMediaPlayerBar(
                         modifier = Modifier
                             .size(30.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(KinetixTokens.Colors.NestedSurface),
+                            .background(KinetixTokens.Colors.Surface2),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.MusicNote,
+                            imageVector = Icons.Outlined.MusicNote,
                             contentDescription = null,
                             tint = KinetixTokens.Colors.TextPrimary,
                             modifier = Modifier.size(16.dp)
@@ -305,9 +313,9 @@ fun MiniMediaPlayerBar(
                     CompactAudioBadge(mediaState)
                     Spacer(Modifier.width(6.dp))
                     Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
+                        imageVector = Icons.Outlined.ChevronRight,
                         contentDescription = "Connect music player",
-                        tint = KinetixTokens.Colors.TextTertiary,
+                        tint = KinetixTokens.Colors.TextSecondary,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -336,11 +344,11 @@ fun MiniMediaPlayerBar(
                         modifier = Modifier
                             .size(38.dp)
                             .clip(RoundedCornerShape(9.dp))
-                            .background(KinetixTokens.Colors.NestedSurface),
+                            .background(KinetixTokens.Colors.Surface2),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.MusicNote,
+                            imageVector = Icons.Outlined.MusicNote,
                             contentDescription = "No album art",
                             tint = KinetixTokens.Colors.TextSecondary,
                             modifier = Modifier.size(18.dp)
@@ -366,7 +374,7 @@ fun MiniMediaPlayerBar(
                         text = subtitle,
                         style = MaterialTheme.typography.labelMedium,
                         color = if (mediaState.isHeadsetConnected) {
-                            KinetixTokens.Colors.Hydration
+                            KinetixTokens.Colors.Accent
                         } else {
                             KinetixTokens.Colors.TextSecondary
                         },
@@ -377,19 +385,19 @@ fun MiniMediaPlayerBar(
                 }
 
                 val playTint by animateColorAsState(
-                    targetValue = if (mediaState.isPlaying) KinetixTokens.Colors.Workout else KinetixTokens.Colors.TextPrimary,
+                    targetValue = if (mediaState.isPlaying) KinetixTokens.Colors.Accent else KinetixTokens.Colors.TextPrimary,
                     label = "playTint"
                 )
                 IconButton(
                     onClick = onPlayPause,
                     enabled = mediaState.hasActiveSession,
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .testTag("media_play_pause_button")
                         .semantics { contentDescription = if (mediaState.isPlaying) "Pause" else "Play" }
                 ) {
                     Icon(
-                        imageVector = if (mediaState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        imageVector = if (mediaState.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
                         contentDescription = null,
                         tint = playTint
                     )
@@ -398,16 +406,38 @@ fun MiniMediaPlayerBar(
                     onClick = onNext,
                     enabled = mediaState.hasActiveSession,
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .semantics { contentDescription = "Next track" }
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.SkipNext,
+                        imageVector = Icons.Outlined.SkipNext,
                         contentDescription = null,
                         tint = KinetixTokens.Colors.TextPrimary
                     )
                 }
             }
+        }
+    }
+    if (useGlass) {
+        GlassSurface(
+            modifier = modifier
+                .fillMaxWidth()
+                .testTag("workout_mini_player"),
+            shape = KinetixTokens.Radius.GlassFloatingShape,
+            shadowElevation = 6.dp
+        ) {
+            barContent()
+        }
+    } else {
+        Surface(
+            modifier = modifier
+                .fillMaxWidth()
+                .testTag("workout_mini_player"),
+            shape = KinetixTokens.Radius.CardShape,
+            color = KinetixTokens.Colors.Surface,
+            border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator)
+        ) {
+            barContent()
         }
     }
 }

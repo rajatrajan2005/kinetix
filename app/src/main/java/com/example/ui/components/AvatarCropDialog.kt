@@ -18,14 +18,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.RotateRight
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.automirrored.outlined.RotateRight
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -59,11 +58,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import com.example.ui.theme.AmoledBlack
-import com.example.ui.theme.ElectricVolt
-import com.example.ui.theme.OnElectricVolt
-import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.KinetixTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -101,7 +96,10 @@ fun AvatarAdjustDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Adjust Profile Photo") },
+        containerColor = KinetixTokens.Colors.Surface,
+        title = {
+            Text("Adjust Profile Photo", color = KinetixTokens.Colors.TextPrimary)
+        },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -110,7 +108,7 @@ fun AvatarAdjustDialog(
                 Text(
                     text = "Drag to reposition, pinch or slide to zoom.",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary
+                    color = KinetixTokens.Colors.TextSecondary
                 )
 
                 Box(
@@ -118,7 +116,7 @@ fun AvatarAdjustDialog(
                         .fillMaxWidth()
                         .aspectRatio(1f)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(AmoledBlack)
+                        .background(KinetixTokens.Colors.Background)
                         .onSizeChanged { stageSizePx = it.width.toFloat().coerceAtLeast(1f) }
                         .pointerInput(loadedBitmap) {
                             detectTransformGestures { _, pan, gestureZoom, _ ->
@@ -135,7 +133,7 @@ fun AvatarAdjustDialog(
                 ) {
                     val bmp = loadedBitmap
                     if (bmp == null) {
-                        CircularProgressIndicator(color = ElectricVolt)
+                        CircularProgressIndicator(color = KinetixTokens.Colors.Accent)
                     } else {
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val bw = bmp.width.toFloat().coerceAtLeast(1f)
@@ -152,7 +150,6 @@ fun AvatarAdjustDialog(
 
                             drawContext.canvas.nativeCanvas.drawBitmap(bmp, drawMatrix, drawPaint)
 
-                            // Circular crop overlay mask
                             val radius = s * 0.44f
                             val circlePath = Path().apply {
                                 addOval(
@@ -166,7 +163,7 @@ fun AvatarAdjustDialog(
                                 drawRect(Color.Black.copy(alpha = 0.62f))
                             }
                             drawCircle(
-                                color = ElectricVolt,
+                                color = KinetixTokens.Colors.Accent,
                                 radius = radius,
                                 center = Offset(size.width / 2f, size.height / 2f),
                                 style = Stroke(width = 2.dp.toPx())
@@ -184,14 +181,18 @@ fun AvatarAdjustDialog(
                         Text(
                             text = "Zoom ${"%.1f".format(zoom)}x",
                             style = MaterialTheme.typography.labelMedium,
-                            color = TextPrimary
+                            color = KinetixTokens.Colors.TextPrimary
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = { rotationDeg = (rotationDeg + 90f) % 360f },
                                 modifier = Modifier.testTag("avatar_rotate_btn")
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = "Rotate 90 degrees", modifier = Modifier.size(16.dp))
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.RotateRight,
+                                    contentDescription = "Rotate 90 degrees",
+                                    modifier = Modifier.size(16.dp)
+                                )
                                 Spacer(Modifier.width(4.dp))
                                 Text("Rotate")
                             }
@@ -202,7 +203,11 @@ fun AvatarAdjustDialog(
                                     panOffset = Offset.Zero
                                 }
                             ) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Reset", modifier = Modifier.size(16.dp))
+                                Icon(
+                                    Icons.Outlined.Refresh,
+                                    contentDescription = "Reset",
+                                    modifier = Modifier.size(16.dp)
+                                )
                             }
                         }
                     }
@@ -210,7 +215,11 @@ fun AvatarAdjustDialog(
                         value = zoom,
                         onValueChange = { zoom = it },
                         valueRange = 0.8f..4.0f,
-                        colors = SliderDefaults.colors(thumbColor = ElectricVolt, activeTrackColor = ElectricVolt)
+                        colors = SliderDefaults.colors(
+                            thumbColor = KinetixTokens.Colors.Accent,
+                            activeTrackColor = KinetixTokens.Colors.Accent,
+                            inactiveTrackColor = KinetixTokens.Colors.Separator
+                        )
                     )
                 }
             }
@@ -230,14 +239,19 @@ fun AvatarAdjustDialog(
                     )
                     onSaveBitmap(cropped)
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = ElectricVolt, contentColor = OnElectricVolt),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = KinetixTokens.Colors.Accent,
+                    contentColor = KinetixTokens.Colors.TextPrimary
+                ),
                 modifier = Modifier.testTag("avatar_save_crop_btn")
             ) {
                 Text("Save Photo")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = KinetixTokens.Colors.TextSecondary)
+            }
         }
     )
 }
@@ -256,7 +270,6 @@ private fun renderCroppedSquareBitmap(
 
     val bw = source.width.toFloat().coerceAtLeast(1f)
     val bh = source.height.toFloat().coerceAtLeast(1f)
-    // Circle aperture has radius = 0.44 * stageSize (diameter = 0.88 * stageSize)
     val apertureRatio = 0.88f
     val outRatio = outputPx.toFloat() / (stageSizePx * apertureRatio)
     val baseStageScale = max(stageSizePx / bw, stageSizePx / bh)

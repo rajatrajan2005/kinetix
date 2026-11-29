@@ -2,44 +2,46 @@ package com.example.ui.theme
 
 import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
-import com.example.R
 
-val InterFamily = FontFamily(
-    Font(R.font.inter, FontWeight.Normal),
-    Font(R.font.inter, FontWeight.Medium),
-    Font(R.font.inter, FontWeight.SemiBold),
-    Font(R.font.inter, FontWeight.Bold)
-)
+val SystemSansFamily = FontFamily.SansSerif
 
 /**
- * Apple-inspired iOS Typography scale built on Inter (66 KB local resource) with tabular numerals
- * and a strict 12sp floor so no tiny illegible caption labels remain.
+ * Apple Fitness-inspired system typography scale with tabular numerals (`tnum`),
+ * bold 34–44sp ring readouts, 17sp body text, and crisp gray section labels.
  */
 val KinetixTypography = Typography(
-    // iOS Large Title (34sp bold)
-    headlineLarge = TextStyle(
-        fontFamily = InterFamily,
+    // Hero Ring Readouts (40sp bold)
+    displayMedium = TextStyle(
+        fontFamily = SystemSansFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 40.sp,
+        lineHeight = 46.sp,
+        letterSpacing = (-0.8).sp,
+        fontFeatureSettings = "tnum"
+    ),
+    // Ring / Big Metric Readouts (34sp bold)
+    displaySmall = TextStyle(
+        fontFamily = SystemSansFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 34.sp,
         lineHeight = 40.sp,
         letterSpacing = (-0.7).sp,
         fontFeatureSettings = "tnum"
     ),
-    // Hero Ring / Big Metric Readouts
-    displaySmall = TextStyle(
-        fontFamily = InterFamily,
+    // Large Title (34sp bold)
+    headlineLarge = TextStyle(
+        fontFamily = SystemSansFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 32.sp,
-        lineHeight = 38.sp,
-        letterSpacing = (-0.6).sp,
+        fontSize = 34.sp,
+        lineHeight = 40.sp,
+        letterSpacing = (-0.7).sp,
         fontFeatureSettings = "tnum"
     ),
     headlineMedium = TextStyle(
-        fontFamily = InterFamily,
+        fontFamily = SystemSansFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 26.sp,
         lineHeight = 32.sp,
@@ -47,7 +49,7 @@ val KinetixTypography = Typography(
         fontFeatureSettings = "tnum"
     ),
     headlineSmall = TextStyle(
-        fontFamily = InterFamily,
+        fontFamily = SystemSansFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 20.sp,
         lineHeight = 25.sp,
@@ -55,7 +57,7 @@ val KinetixTypography = Typography(
         fontFeatureSettings = "tnum"
     ),
     titleLarge = TextStyle(
-        fontFamily = InterFamily,
+        fontFamily = SystemSansFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 18.sp,
         lineHeight = 23.sp,
@@ -63,48 +65,49 @@ val KinetixTypography = Typography(
         fontFeatureSettings = "tnum"
     ),
     titleMedium = TextStyle(
-        fontFamily = InterFamily,
+        fontFamily = SystemSansFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp,
         lineHeight = 21.sp,
         letterSpacing = (-0.1).sp,
         fontFeatureSettings = "tnum"
     ),
+    // Primary body copy (17sp iOS standard)
     bodyLarge = TextStyle(
-        fontFamily = InterFamily,
+        fontFamily = SystemSansFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 16.sp,
+        fontSize = 17.sp,
         lineHeight = 22.sp,
         fontFeatureSettings = "tnum"
     ),
     bodyMedium = TextStyle(
-        fontFamily = InterFamily,
+        fontFamily = SystemSansFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 19.sp,
         fontFeatureSettings = "tnum"
     ),
     labelLarge = TextStyle(
-        fontFamily = InterFamily,
+        fontFamily = SystemSansFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
         lineHeight = 18.sp,
         fontFeatureSettings = "tnum"
     ),
     labelMedium = TextStyle(
-        fontFamily = InterFamily,
-        fontWeight = FontWeight.Medium,
+        fontFamily = SystemSansFamily,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 12.sp,
         lineHeight = 16.sp,
-        letterSpacing = 0.1.sp,
+        letterSpacing = 0.4.sp,
         fontFeatureSettings = "tnum"
     ),
     labelSmall = TextStyle(
-        fontFamily = InterFamily,
+        fontFamily = SystemSansFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 15.sp,
-        letterSpacing = 0.1.sp,
+        letterSpacing = 0.2.sp,
         fontFeatureSettings = "tnum"
     )
 )

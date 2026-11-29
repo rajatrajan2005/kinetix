@@ -6,7 +6,9 @@ import android.view.HapticFeedbackConstants
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,12 +34,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Alarm
-import androidx.compose.material.icons.rounded.CameraAlt
-import androidx.compose.material.icons.rounded.DirectionsRun
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.automirrored.outlined.DirectionsWalk
+import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.DirectionsRun
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.FitnessCenter
+import androidx.compose.material.icons.outlined.LocalFireDepartment
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.WaterDrop
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -45,6 +56,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,10 +71,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.entity.UserProfileEntity
 import com.example.domain.calculator.MacroCalculator
@@ -71,6 +89,8 @@ import com.example.domain.model.NutritionGoal
 import com.example.domain.model.Sex
 import com.example.domain.model.SportDiscipline
 import com.example.domain.model.TrainingGoal
+import com.example.domain.model.WeightUnit
+import com.example.ui.components.ActivityRingMetric
 import com.example.ui.components.AppleCollapsedNavBar
 import com.example.ui.components.AppleCustomSlider
 import com.example.ui.components.AppleGroupedSection
@@ -83,9 +103,14 @@ import com.example.ui.components.Card
 import com.example.ui.components.ListRow
 import com.example.ui.components.LocalPhotoImage
 import com.example.ui.components.SegmentedControl
+import com.example.ui.components.Stepper
 import com.example.ui.components.applePressScale
 import com.example.ui.components.formatPossessiveProfileTitle
+import com.example.ui.theme.AppleRingColor
 import com.example.ui.theme.KinetixTokens
+import com.example.ui.theme.LocalHapticsEnabled
+import com.example.ui.theme.RingColorConfig
+import com.example.ui.theme.performKinetixHaptic
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -112,14 +137,26 @@ fun SettingsScreen(
         trackCycle: Boolean?,
         cycleLengthDays: Int?,
         periodLengthDays: Int?,
-        sportType: SportDiscipline?
+        sportType: SportDiscipline?,
+        weightUnit: WeightUnit?,
+        defaultRestSeconds: Int?,
+        hapticsEnabled: Boolean?,
+        reduceMotionEnabled: Boolean?,
+        customKcalTarget: Int?,
+        customProteinTargetG: Int?
     ) -> Unit,
+    onOpenGoalProfiles: () -> Unit = {},
     onOpenExactAlarmSettings: () -> Unit,
     onOpenNotificationListenerSettings: () -> Unit,
     canScheduleExactAlarms: Boolean = true,
-    hasNotificationListener: Boolean = false
+    hasNotificationListener: Boolean = false,
+    reduceTransparency: Boolean = false,
+    onToggleReduceTransparency: (Boolean) -> Unit = {},
+    ringColors: RingColorConfig = RingColorConfig(),
+    onUpdateRingColors: (RingColorConfig) -> Unit = {}
 ) {
     val view = LocalView.current
+    val hapticsEnabled = LocalHapticsEnabled.current
     val focusManager = LocalFocusManager.current
     val listState = rememberLazyListState()
     val navInsetBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -134,6 +171,8 @@ fun SettingsScreen(
         .getOrDefault(TrainingGoal.HYPERTROPHY)
     val currentSport = runCatching { SportDiscipline.valueOf(profile.sportType) }
         .getOrDefault(SportDiscipline.NONE)
+    val currentWeightUnit = runCatching { WeightUnit.valueOf(profile.weightUnit) }
+        .getOrDefault(WeightUnit.KG)
 
     val macroPreview = remember(profile) {
         MacroCalculator.calculate(
@@ -144,21 +183,35 @@ fun SettingsScreen(
             activityLevel = currentActivity,
             nutritionGoal = currentNGoal,
             cutDeficitPct = profile.cutDeficitPct,
-            proteinPerKg = profile.proteinPerKg
+            proteinPerKg = profile.proteinPerKg,
+            customKcalTarget = profile.customKcalTarget,
+            customProteinTargetG = profile.customProteinTargetG
         )
     }
 
-    var nameInput by remember(profile.displayName) { mutableStateOf(profile.displayName) }
-    var weightInput by remember(profile.weightKg) { mutableStateOf(profile.weightKg.toString()) }
+    val hasEnteredName = remember(profile.displayName) {
+        val trimmed = profile.displayName.trim()
+        trimmed.isNotBlank() && !trimmed.equals("Athlete", ignoreCase = true)
+    }
+    var nameInput by remember(profile.displayName) {
+        mutableStateOf(if (hasEnteredName) profile.displayName else "")
+    }
+    var weightInput by remember(profile.weightKg, currentWeightUnit) {
+        mutableStateOf(currentWeightUnit.formatShort(profile.weightKg))
+    }
     var heightInput by remember(profile.heightCm) { mutableStateOf(profile.heightCm.toString()) }
     var ageInput by remember(profile.age) { mutableStateOf(profile.age.toString()) }
 
     var savedToastCounter by remember { mutableIntStateOf(0) }
     var showSavedToast by remember { mutableStateOf(false) }
 
+    var showRenameDialog by remember { mutableStateOf(false) }
     var showActivitySheet by remember { mutableStateOf(false) }
     var showSportSheet by remember { mutableStateOf(false) }
     var showNutritionGoalSheet by remember { mutableStateOf(false) }
+    var showWakeDialog by remember { mutableStateOf(false) }
+    var showCustomTargetsDialog by remember { mutableStateOf(false) }
+    var editingRingMetric by remember { mutableStateOf<ActivityRingMetric?>(null) }
 
     var cropSourceUri by remember { mutableStateOf<Uri?>(null) }
     var cropExistingPath by remember { mutableStateOf<String?>(null) }
@@ -175,36 +228,64 @@ fun SettingsScreen(
         savedToastCounter += 1
     }
 
-    // Auto-save name changes smoothly after a brief typing pause
-    LaunchedEffect(nameInput) {
-        val trimmed = nameInput.trim().take(40)
-        if (trimmed.isNotBlank() && trimmed != profile.displayName.trim()) {
-            delay(500)
-            onUpdateProfile(
-                trimmed,
-                null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null
-            )
+    fun patchProfile(
+        displayName: String? = null,
+        age: Int? = null,
+        sex: Sex? = null,
+        heightCm: Double? = null,
+        weightKg: Double? = null,
+        activityLevel: ActivityLevel? = null,
+        nutritionGoal: NutritionGoal? = null,
+        trainingGoal: TrainingGoal? = null,
+        cutDeficitPct: Double? = null,
+        proteinPerKg: Double? = null,
+        wakeTimeMinutes: Int? = null,
+        bedTimeMinutes: Int? = null,
+        waterMlPerKg: Double? = null,
+        stepGoal: Int? = null,
+        trackCycle: Boolean? = null,
+        cycleLengthDays: Int? = null,
+        periodLengthDays: Int? = null,
+        sportType: SportDiscipline? = null,
+        weightUnit: WeightUnit? = null,
+        defaultRestSeconds: Int? = null,
+        hapticsEnabledOverride: Boolean? = null,
+        reduceMotionEnabled: Boolean? = null,
+        customKcalTarget: Int? = null,
+        customProteinTargetG: Int? = null
+    ) {
+        onUpdateProfile(
+            displayName, age, sex, heightCm, weightKg, activityLevel, nutritionGoal, trainingGoal,
+            cutDeficitPct, proteinPerKg, wakeTimeMinutes, bedTimeMinutes, waterMlPerKg, stepGoal,
+            trackCycle, cycleLengthDays, periodLengthDays, sportType, weightUnit,
+            defaultRestSeconds, hapticsEnabledOverride, reduceMotionEnabled, customKcalTarget, customProteinTargetG
+        )
+    }
+
+    fun commitNameEntry(raw: String) {
+        val cleaned = raw.trim().take(40)
+        if (cleaned.isNotBlank()) {
+            patchProfile(displayName = cleaned)
+            focusManager.clearFocus()
             triggerSavedToast()
         }
     }
 
     // Auto-save numeric biometrics smoothly when valid values change
-    LaunchedEffect(ageInput, heightInput, weightInput) {
+    LaunchedEffect(ageInput, heightInput, weightInput, currentWeightUnit) {
         val parsedAge = ageInput.trim().toIntOrNull()?.takeIf { it in 13..100 }
         val parsedHeight = heightInput.trim().toDoubleOrNull()?.takeIf { it in 110.0..240.0 }
-        val parsedWeight = weightInput.trim().toDoubleOrNull()?.takeIf { it in 30.0..280.0 }
+        val parsedDisplayWeight = weightInput.trim().toDoubleOrNull()
+        val parsedWeightKg = parsedDisplayWeight?.let { currentWeightUnit.toKg(it) }?.takeIf { it in 30.0..280.0 }
         val ageChanged = parsedAge != null && parsedAge != profile.age
-        val heightChanged = parsedHeight != null && parsedHeight != profile.heightCm
-        val weightChanged = parsedWeight != null && parsedWeight != profile.weightKg
+        val heightChanged = parsedHeight != null && kotlin.math.abs(parsedHeight - profile.heightCm) > 0.05
+        val weightChanged = parsedWeightKg != null && kotlin.math.abs(parsedWeightKg - profile.weightKg) > 0.15
         if (ageChanged || heightChanged || weightChanged) {
             delay(550)
-            onUpdateProfile(
-                null,
-                if (ageChanged) parsedAge else null,
-                null,
-                if (heightChanged) parsedHeight else null,
-                if (weightChanged) parsedWeight else null,
-                null, null, null, null, null, null, null, null, null, null, null, null, null
+            patchProfile(
+                age = if (ageChanged) parsedAge else null,
+                heightCm = if (heightChanged) parsedHeight else null,
+                weightKg = if (weightChanged) parsedWeightKg else null
             )
             triggerSavedToast()
         }
@@ -289,7 +370,7 @@ fun SettingsScreen(
                                     modifier = Modifier
                                         .size(72.dp)
                                         .clip(CircleShape)
-                                        .background(KinetixTokens.Colors.NestedSurface),
+                                        .background(KinetixTokens.Colors.Surface2),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
@@ -302,13 +383,48 @@ fun SettingsScreen(
                         }
                         Spacer(Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = cleanTitleName,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = KinetixTokens.Colors.TextPrimary,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(KinetixTokens.Radius.PillShape)
+                                        .clickable {
+                                            view.performKinetixHaptic(
+                                                hapticsEnabled,
+                                                HapticFeedbackConstants.CLOCK_TICK
+                                            )
+                                            showRenameDialog = true
+                                        }
+                                        .testTag("edit_profile_name_btn"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Surface(
+                                        shape = KinetixTokens.Radius.PillShape,
+                                        color = KinetixTokens.Colors.Surface2,
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Edit,
+                                                contentDescription = "Edit athlete name",
+                                                tint = KinetixTokens.Colors.TextSecondary,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             Text(
-                                text = cleanTitleName,
-                                style = MaterialTheme.typography.titleLarge,
-                                color = KinetixTokens.Colors.TextPrimary
-                            )
-                            Text(
-                                text = "${currentTGoal.label} · ${profile.weightKg} kg",
+                                text = "${currentTGoal.label} · ${currentWeightUnit.formatValue(profile.weightKg)}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = KinetixTokens.Colors.TextSecondary
                             )
@@ -324,7 +440,7 @@ fun SettingsScreen(
                                         )
                                     },
                                     shape = KinetixTokens.Radius.PillShape,
-                                    color = KinetixTokens.Colors.NestedSurface,
+                                    color = KinetixTokens.Colors.Surface2,
                                     modifier = Modifier
                                         .height(36.dp)
                                         .applePressScale()
@@ -335,10 +451,10 @@ fun SettingsScreen(
                                         modifier = Modifier.padding(horizontal = 12.dp)
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.CameraAlt,
+                                            imageVector = Icons.Outlined.PhotoCamera,
                                             contentDescription = null,
                                             tint = KinetixTokens.Colors.TextPrimary,
-                                            modifier = Modifier.size(15.dp)
+                                            modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(Modifier.width(6.dp))
                                         Text(
@@ -355,7 +471,7 @@ fun SettingsScreen(
                                             cropExistingPath = profile.profilePhotoPath
                                         },
                                         shape = KinetixTokens.Radius.PillShape,
-                                        color = KinetixTokens.Colors.NestedSurface,
+                                        color = KinetixTokens.Colors.Surface2,
                                         modifier = Modifier
                                             .height(36.dp)
                                             .applePressScale()
@@ -366,10 +482,10 @@ fun SettingsScreen(
                                             modifier = Modifier.padding(horizontal = 12.dp)
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.Tune,
+                                                imageVector = Icons.Outlined.Tune,
                                                 contentDescription = null,
                                                 tint = KinetixTokens.Colors.TextPrimary,
-                                                modifier = Modifier.size(15.dp)
+                                                modifier = Modifier.size(16.dp)
                                             )
                                             Spacer(Modifier.width(6.dp))
                                             Text(
@@ -383,33 +499,48 @@ fun SettingsScreen(
                             }
                         }
                     }
-                    AppleRowDivider()
-                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                        OutlinedTextField(
-                            value = nameInput,
-                            onValueChange = { nameInput = it.take(40) },
-                            label = { Text("Your Name") },
-                            keyboardOptions = KeyboardOptions(
-                                capitalization = KeyboardCapitalization.Words,
-                                imeAction = ImeAction.Done
-                            ),
-                            keyboardActions = KeyboardActions(
-                                onDone = {
-                                    val cleaned = nameInput.trim().take(40).ifBlank { "Athlete" }
-                                    nameInput = cleaned
-                                    onUpdateProfile(
-                                        cleaned,
-                                        null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null
-                                    )
-                                    focusManager.clearFocus()
-                                    triggerSavedToast()
+                    AnimatedVisibility(visible = !hasEnteredName) {
+                        Column {
+                            AppleRowDivider()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = nameInput,
+                                    onValueChange = { nameInput = it.take(40) },
+                                    label = { Text("Your Name") },
+                                    placeholder = { Text("Enter your name") },
+                                    keyboardOptions = KeyboardOptions(
+                                        capitalization = KeyboardCapitalization.Words,
+                                        imeAction = ImeAction.Done
+                                    ),
+                                    keyboardActions = KeyboardActions(
+                                        onDone = { commitNameEntry(nameInput) }
+                                    ),
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("profile_name_input")
+                                )
+                                Button(
+                                    onClick = { commitNameEntry(nameInput) },
+                                    enabled = nameInput.trim().isNotBlank(),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = KinetixTokens.Colors.Accent,
+                                        contentColor = KinetixTokens.Colors.TextPrimary
+                                    ),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("save_profile_name_btn")
+                                ) {
+                                    Text("Save")
                                 }
-                            ),
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("profile_name_input")
-                        )
+                            }
+                        }
                     }
                 }
             }
@@ -426,11 +557,9 @@ fun SettingsScreen(
                             selected = currentSex,
                             labelFor = { it.label },
                             onSelect = { sex ->
-                                onUpdateProfile(
-                                    null, null, sex, null, null, null, null, null,
-                                    null, null, null, null, null, null,
-                                    if (sex == Sex.MALE) false else null,
-                                    null, null, null
+                                patchProfile(
+                                    sex = sex,
+                                    trackCycle = if (sex == Sex.MALE) false else null
                                 )
                                 triggerSavedToast()
                             },
@@ -469,7 +598,7 @@ fun SettingsScreen(
                         OutlinedTextField(
                             value = weightInput,
                             onValueChange = { weightInput = it.filter { c -> c.isDigit() || c == '.' }.take(6) },
-                            label = { Text("Weight (kg)") },
+                            label = { Text("Weight (${currentWeightUnit.label})") },
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Decimal,
                                 imeAction = ImeAction.Done
@@ -492,30 +621,89 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. Women's Cycle Tracker Settings (shown only for Female profile)
+            // 3. Units & Workout Defaults
+            item(key = "units_and_rest_defaults") {
+                AppleGroupedSection(header = "UNITS & WORKOUT DEFAULTS") {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "WEIGHT UNIT",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = KinetixTokens.Colors.TextSecondary
+                        )
+                        SegmentedControl(
+                            options = WeightUnit.entries,
+                            selected = currentWeightUnit,
+                            labelFor = { it.label.uppercase() },
+                            onSelect = { unit ->
+                                patchProfile(weightUnit = unit)
+                                triggerSavedToast()
+                            },
+                            tagPrefix = "settings_weight_unit"
+                        )
+                        Stepper(
+                            label = "Default Rest Time (sec)",
+                            valueText = "${profile.defaultRestSeconds}s",
+                            onDecrement = {
+                                val next = (profile.defaultRestSeconds - 15).coerceAtLeast(15)
+                                patchProfile(defaultRestSeconds = next)
+                                triggerSavedToast()
+                            },
+                            onIncrement = {
+                                val next = (profile.defaultRestSeconds + 15).coerceAtMost(600)
+                                patchProfile(defaultRestSeconds = next)
+                                triggerSavedToast()
+                            },
+                            accentColor = KinetixTokens.Colors.Accent,
+                            initialRawValueForTyping = profile.defaultRestSeconds.toString(),
+                            onDirectValueCommit = { raw ->
+                                raw.toIntOrNull()?.let { sec ->
+                                    patchProfile(defaultRestSeconds = sec.coerceIn(15, 600))
+                                    triggerSavedToast()
+                                }
+                            },
+                            decrementTestTag = "default_rest_dec",
+                            incrementTestTag = "default_rest_inc"
+                        )
+                    }
+                    AppleRowDivider()
+                    ListRow(
+                        title = "Goal Rep Ranges",
+                        subtitle = "Edit sets, rep ranges & rest timers per goal",
+                        trailingText = "Customize",
+                        showChevron = true,
+                        onClick = onOpenGoalProfiles,
+                        modifier = Modifier.testTag("settings_goal_profiles_row")
+                    )
+                }
+            }
+
+            // 4. Women's Cycle Tracker Settings (shown only for Female profile)
             if (currentSex == Sex.FEMALE) {
                 item(key = "cycle_settings") {
                     AppleGroupedSection(header = "PERIOD CYCLE") {
                         ListRow(
                             title = "Women's Period Cycle",
                             subtitle = "Cycle tracking & Insights predictions",
-                            leadingIcon = Icons.Rounded.Favorite,
-                            leadingTint = KinetixTokens.Colors.Cycle,
-                            leadingBg = KinetixTokens.Colors.CycleMutedBg,
+                            leadingIcon = Icons.Outlined.FavoriteBorder,
+                            leadingTint = KinetixTokens.Colors.Accent,
+                            leadingBg = KinetixTokens.Colors.AccentSoft,
                             trailingContent = {
                                 Switch(
                                     checked = profile.trackCycle == 1,
                                     onCheckedChange = { enabled ->
-                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                        onUpdateProfile(
-                                            null, null, null, null, null, null, null, null,
-                                            null, null, null, null, null, null, enabled, null, null, null
-                                        )
+                                        view.performKinetixHaptic(hapticsEnabled, HapticFeedbackConstants.CLOCK_TICK)
+                                        patchProfile(trackCycle = enabled)
                                         triggerSavedToast()
                                     },
                                     colors = SwitchDefaults.colors(
                                         checkedThumbColor = KinetixTokens.Colors.TextPrimary,
-                                        checkedTrackColor = KinetixTokens.Colors.Cycle
+                                        checkedTrackColor = KinetixTokens.Colors.Accent,
+                                        uncheckedThumbColor = KinetixTokens.Colors.TextSecondary,
+                                        uncheckedTrackColor = KinetixTokens.Colors.Surface2,
+                                        uncheckedBorderColor = KinetixTokens.Colors.Separator
                                     ),
                                     modifier = Modifier.testTag("settings_cycle_switch")
                                 )
@@ -533,13 +721,8 @@ fun SettingsScreen(
                                     value = profile.cycleLengthDays.toFloat(),
                                     valueRange = 21f..35f,
                                     stepSize = 1f,
-                                    accentColor = KinetixTokens.Colors.Cycle,
-                                    onValueChange = {
-                                        onUpdateProfile(
-                                            null, null, null, null, null, null, null, null,
-                                            null, null, null, null, null, null, null, it.roundToInt(), null, null
-                                        )
-                                    }
+                                    accentColor = KinetixTokens.Colors.Accent,
+                                    onValueChange = { patchProfile(cycleLengthDays = it.roundToInt()) }
                                 )
                                 AppleCustomSlider(
                                     title = "Typical Period Duration",
@@ -547,13 +730,8 @@ fun SettingsScreen(
                                     value = profile.periodLengthDays.toFloat(),
                                     valueRange = 2f..8f,
                                     stepSize = 1f,
-                                    accentColor = KinetixTokens.Colors.Cycle,
-                                    onValueChange = {
-                                        onUpdateProfile(
-                                            null, null, null, null, null, null, null, null,
-                                            null, null, null, null, null, null, null, null, it.roundToInt(), null
-                                        )
-                                    }
+                                    accentColor = KinetixTokens.Colors.Accent,
+                                    onValueChange = { patchProfile(periodLengthDays = it.roundToInt()) }
                                 )
                             }
                         }
@@ -561,7 +739,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. Primary Fitness Goal: 1 Summary Card + Single-Choice List
+            // 5. Primary Fitness Goal: 1 Summary Card + Single-Choice List
             item(key = "training_goal") {
                 val activeGoalTargets = TrainingTuningCalculator.recommendedTargetsFor(currentTGoal)
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -581,7 +759,7 @@ fun SettingsScreen(
                         Text(
                             text = "${macroPreview.targetKcal} kcal · ${macroPreview.proteinG}g P · ${macroPreview.carbsG}g C · ${(profile.weightKg * profile.waterMlPerKg).roundToInt()}ml · ${profile.stepGoal} steps",
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = KinetixTokens.Colors.Workout
+                            color = KinetixTokens.Colors.Accent
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
@@ -597,13 +775,10 @@ fun SettingsScreen(
                                 title = goal.label,
                                 subtitle = goal.subtitle,
                                 selectedCheckmark = currentTGoal == goal,
-                                checkmarkTint = KinetixTokens.Colors.Workout,
+                                checkmarkTint = KinetixTokens.Colors.Accent,
                                 onClick = {
-                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                    onUpdateProfile(
-                                        null, null, null, null, null, null, null, goal,
-                                        null, null, null, null, null, null, null, null, null, null
-                                    )
+                                    view.performKinetixHaptic(hapticsEnabled, HapticFeedbackConstants.CLOCK_TICK)
+                                    patchProfile(trainingGoal = goal)
                                     triggerSavedToast()
                                 },
                                 modifier = Modifier.testTag("settings_training_goal_${goal.name}")
@@ -613,15 +788,15 @@ fun SettingsScreen(
                 }
             }
 
-            // 5. Sport Conditioning Focus (Single-choice BottomSheet)
+            // 6. Sport Conditioning Focus (Single-choice BottomSheet)
             item(key = "sport_discipline") {
                 AppleGroupedSection(header = "SPORT CONDITIONING") {
                     ListRow(
                         title = "Primary Sport",
                         subtitle = currentSport.subtitle,
-                        leadingIcon = Icons.Rounded.DirectionsRun,
-                        leadingTint = KinetixTokens.Colors.Hydration,
-                        leadingBg = KinetixTokens.Colors.HydrationMutedBg,
+                        leadingIcon = Icons.Outlined.DirectionsRun,
+                        leadingTint = KinetixTokens.Colors.Accent,
+                        leadingBg = KinetixTokens.Colors.AccentSoft,
                         trailingText = currentSport.label,
                         showChevron = true,
                         onClick = { showSportSheet = true }
@@ -629,8 +804,17 @@ fun SettingsScreen(
                 }
             }
 
-            // 6. Macro, Water & Step Sliders (Custom iOS sliders with white thumb + haptic ticks)
+            // 7. Macro, Water, Wake & Step Sliders
             item(key = "macro_hydration_tuning") {
+                val wakeLabel = "%02d:%02d".format(profile.wakeTimeMinutes / 60, profile.wakeTimeMinutes % 60)
+                val targetOverrideText = if (profile.customKcalTarget > 0 || profile.customProteinTargetG > 0) {
+                    val k = if (profile.customKcalTarget > 0) "${profile.customKcalTarget} kcal" else "Auto kcal"
+                    val p = if (profile.customProteinTargetG > 0) "${profile.customProteinTargetG}g P" else "Auto P"
+                    "$k · $p"
+                } else {
+                    "Auto"
+                }
+
                 AppleGroupedSection(header = "NUTRITION, HYDRATION & STEPS") {
                     ListRow(
                         title = "Calorie Target Mode",
@@ -638,6 +822,25 @@ fun SettingsScreen(
                         trailingText = currentNGoal.label,
                         showChevron = true,
                         onClick = { showNutritionGoalSheet = true }
+                    )
+                    AppleRowDivider()
+                    ListRow(
+                        title = "Custom Calorie & Protein Targets",
+                        subtitle = "Override auto Mifflin-St Jeor calculation",
+                        trailingText = targetOverrideText,
+                        showChevron = true,
+                        onClick = { showCustomTargetsDialog = true }
+                    )
+                    AppleRowDivider()
+                    ListRow(
+                        title = "Wake-Up Time",
+                        subtitle = "Anchors your hydration reminder schedule",
+                        leadingIcon = Icons.Outlined.Schedule,
+                        leadingTint = KinetixTokens.Colors.Accent,
+                        leadingBg = KinetixTokens.Colors.AccentSoft,
+                        trailingText = wakeLabel,
+                        showChevron = true,
+                        onClick = { showWakeDialog = true }
                     )
                     AppleRowDivider()
                     Column(
@@ -651,13 +854,8 @@ fun SettingsScreen(
                                 value = profile.cutDeficitPct.toFloat().coerceIn(0.15f, 0.20f),
                                 valueRange = 0.15f..0.20f,
                                 stepSize = 0.005f,
-                                accentColor = KinetixTokens.Colors.Calories,
-                                onValueChange = {
-                                    onUpdateProfile(
-                                        null, null, null, null, null, null, null, null,
-                                        it.toDouble(), null, null, null, null, null, null, null, null, null
-                                    )
-                                }
+                                accentColor = KinetixTokens.Colors.Accent,
+                                onValueChange = { patchProfile(cutDeficitPct = it.toDouble()) }
                             )
                         }
                         AppleCustomSlider(
@@ -666,13 +864,8 @@ fun SettingsScreen(
                             value = profile.proteinPerKg.toFloat().coerceIn(1.6f, 2.2f),
                             valueRange = 1.6f..2.2f,
                             stepSize = 0.1f,
-                            accentColor = KinetixTokens.Colors.Protein,
-                            onValueChange = {
-                                onUpdateProfile(
-                                    null, null, null, null, null, null, null, null,
-                                    null, it.toDouble(), null, null, null, null, null, null, null, null
-                                )
-                            }
+                            accentColor = KinetixTokens.Colors.Accent,
+                            onValueChange = { patchProfile(proteinPerKg = it.toDouble()) }
                         )
                         AppleCustomSlider(
                             title = "Water Target",
@@ -680,13 +873,8 @@ fun SettingsScreen(
                             value = profile.waterMlPerKg.toFloat().coerceIn(30f, 35f),
                             valueRange = 30f..35f,
                             stepSize = 1f,
-                            accentColor = KinetixTokens.Colors.Hydration,
-                            onValueChange = {
-                                onUpdateProfile(
-                                    null, null, null, null, null, null, null, null,
-                                    null, null, null, null, it.toDouble(), null, null, null, null, null
-                                )
-                            }
+                            accentColor = KinetixTokens.Colors.Accent,
+                            onValueChange = { patchProfile(waterMlPerKg = it.toDouble()) }
                         )
                         AppleCustomSlider(
                             title = "Daily Step Goal",
@@ -694,30 +882,153 @@ fun SettingsScreen(
                             value = profile.stepGoal.toFloat().coerceIn(5000f, 15000f),
                             valueRange = 5000f..15000f,
                             stepSize = 500f,
-                            accentColor = KinetixTokens.Colors.Hydration,
+                            accentColor = KinetixTokens.Colors.Accent,
                             onValueChange = {
                                 val roundedSteps = (it / 500f).roundToInt() * 500
-                                onUpdateProfile(
-                                    null, null, null, null, null, null, null, null,
-                                    null, null, null, null, null, roundedSteps, null, null, null, null
-                                )
+                                patchProfile(stepGoal = roundedSteps)
                             }
                         )
                     }
                 }
             }
 
-            // 7. Plain iOS Permission List Rows
+            // 8. Curated Activity Ring Colors (Apple dark-mode system palette)
+            item(key = "ring_colors_section") {
+                AppleGroupedSection(
+                    header = "ACTIVITY RING COLORS",
+                    footer = "Choose from Apple dark-mode system colors (all >= 3:1 contrast)."
+                ) {
+                    ListRow(
+                        title = "Calories Ring",
+                        leadingIcon = Icons.Outlined.LocalFireDepartment,
+                        leadingTint = ringColors.calories.base,
+                        leadingBg = ringColors.calories.track,
+                        trailingText = ringColors.calories.label,
+                        showChevron = true,
+                        onClick = { editingRingMetric = ActivityRingMetric.CALORIES },
+                        modifier = Modifier.testTag("ring_color_calories_row")
+                    )
+                    AppleRowDivider()
+                    ListRow(
+                        title = "Protein Ring",
+                        leadingIcon = Icons.Outlined.FitnessCenter,
+                        leadingTint = ringColors.protein.base,
+                        leadingBg = ringColors.protein.track,
+                        trailingText = ringColors.protein.label,
+                        showChevron = true,
+                        onClick = { editingRingMetric = ActivityRingMetric.PROTEIN },
+                        modifier = Modifier.testTag("ring_color_protein_row")
+                    )
+                    AppleRowDivider()
+                    ListRow(
+                        title = "Steps Ring",
+                        leadingIcon = Icons.AutoMirrored.Outlined.DirectionsWalk,
+                        leadingTint = ringColors.steps.base,
+                        leadingBg = ringColors.steps.track,
+                        trailingText = ringColors.steps.label,
+                        showChevron = true,
+                        onClick = { editingRingMetric = ActivityRingMetric.STEPS },
+                        modifier = Modifier.testTag("ring_color_steps_row")
+                    )
+                    AppleRowDivider()
+                    ListRow(
+                        title = "Water Ring",
+                        leadingIcon = Icons.Outlined.WaterDrop,
+                        leadingTint = ringColors.water.base,
+                        leadingBg = ringColors.water.track,
+                        trailingText = ringColors.water.label,
+                        showChevron = true,
+                        onClick = { editingRingMetric = ActivityRingMetric.WATER },
+                        modifier = Modifier.testTag("ring_color_water_row")
+                    )
+                }
+            }
+
+            // 9. Experience & Feedback (Haptics + Reduce Motion)
+            item(key = "experience_section") {
+                AppleGroupedSection(header = "FEEDBACK & MOTION") {
+                    ListRow(
+                        title = "Haptic Feedback",
+                        subtitle = "Tactile ticks on steppers, sliders & drag reorder",
+                        trailingContent = {
+                            Switch(
+                                checked = profile.hapticsEnabled == 1,
+                                onCheckedChange = { enabled ->
+                                    patchProfile(hapticsEnabledOverride = enabled)
+                                    if (enabled) {
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    }
+                                    triggerSavedToast()
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = KinetixTokens.Colors.TextPrimary,
+                                    checkedTrackColor = KinetixTokens.Colors.Accent,
+                                    uncheckedThumbColor = KinetixTokens.Colors.TextSecondary,
+                                    uncheckedTrackColor = KinetixTokens.Colors.Surface2,
+                                    uncheckedBorderColor = KinetixTokens.Colors.Separator
+                                ),
+                                modifier = Modifier.testTag("settings_haptics_switch")
+                            )
+                        }
+                    )
+                    AppleRowDivider()
+                    ListRow(
+                        title = "Reduce Motion",
+                        subtitle = "120ms fades without spring or scale effects",
+                        trailingContent = {
+                            Switch(
+                                checked = profile.reduceMotionEnabled == 1,
+                                onCheckedChange = { enabled ->
+                                    patchProfile(reduceMotionEnabled = enabled)
+                                    triggerSavedToast()
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = KinetixTokens.Colors.TextPrimary,
+                                    checkedTrackColor = KinetixTokens.Colors.Accent,
+                                    uncheckedThumbColor = KinetixTokens.Colors.TextSecondary,
+                                    uncheckedTrackColor = KinetixTokens.Colors.Surface2,
+                                    uncheckedBorderColor = KinetixTokens.Colors.Separator
+                                ),
+                                modifier = Modifier.testTag("settings_reduce_motion_switch")
+                            )
+                        }
+                    )
+                    AppleRowDivider()
+                    ListRow(
+                        title = "Reduce Transparency",
+                        subtitle = "Use solid surfaces on floating bars & sheet headers",
+                        trailingContent = {
+                            Switch(
+                                checked = reduceTransparency,
+                                onCheckedChange = { enabled ->
+                                    onToggleReduceTransparency(enabled)
+                                    triggerSavedToast()
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = KinetixTokens.Colors.TextPrimary,
+                                    checkedTrackColor = KinetixTokens.Colors.Accent,
+                                    uncheckedThumbColor = KinetixTokens.Colors.TextSecondary,
+                                    uncheckedTrackColor = KinetixTokens.Colors.Surface2,
+                                    uncheckedBorderColor = KinetixTokens.Colors.Separator
+                                ),
+                                modifier = Modifier.testTag("settings_reduce_transparency_switch")
+                            )
+                        }
+                    )
+                }
+            }
+
+            // 9. Plain iOS Permission List Rows
             item(key = "permissions_section") {
                 AppleGroupedSection(header = "PERMISSIONS") {
                     ListRow(
                         title = "Exact Alarm Reminders",
                         subtitle = "Scheduled hydration alerts",
-                        leadingIcon = Icons.Rounded.Alarm,
-                        leadingTint = KinetixTokens.Colors.Hydration,
-                        leadingBg = KinetixTokens.Colors.HydrationMutedBg,
+                        leadingIcon = Icons.Outlined.Alarm,
+                        leadingTint = KinetixTokens.Colors.Accent,
+                        leadingBg = KinetixTokens.Colors.AccentSoft,
                         trailingText = if (canScheduleExactAlarms) "Enabled" else "Off",
-                        trailingColor = if (canScheduleExactAlarms) KinetixTokens.Colors.StatusInRangeFg else KinetixTokens.Colors.TextSecondary,
+                        trailingColor = if (canScheduleExactAlarms) KinetixTokens.Colors.Accent else KinetixTokens.Colors.TextSecondary,
                         showChevron = true,
                         onClick = onOpenExactAlarmSettings
                     )
@@ -725,11 +1036,11 @@ fun SettingsScreen(
                     ListRow(
                         title = "Music Control Access",
                         subtitle = "Workout mini-player & headphones badge",
-                        leadingIcon = Icons.Rounded.MusicNote,
-                        leadingTint = KinetixTokens.Colors.Calories,
-                        leadingBg = KinetixTokens.Colors.CaloriesMutedBg,
+                        leadingIcon = Icons.Outlined.MusicNote,
+                        leadingTint = KinetixTokens.Colors.Accent,
+                        leadingBg = KinetixTokens.Colors.AccentSoft,
                         trailingText = if (hasNotificationListener) "Enabled" else "Off",
-                        trailingColor = if (hasNotificationListener) KinetixTokens.Colors.StatusInRangeFg else KinetixTokens.Colors.TextSecondary,
+                        trailingColor = if (hasNotificationListener) KinetixTokens.Colors.Accent else KinetixTokens.Colors.TextSecondary,
                         showChevron = true,
                         onClick = onOpenNotificationListenerSettings
                     )
@@ -765,12 +1076,9 @@ fun SettingsScreen(
                         title = act.label,
                         subtitle = act.subtitle,
                         selectedCheckmark = currentActivity == act,
-                        checkmarkTint = KinetixTokens.Colors.Workout,
+                        checkmarkTint = KinetixTokens.Colors.Accent,
                         onClick = {
-                            onUpdateProfile(
-                                null, null, null, null, null, act, null, null,
-                                null, null, null, null, null, null, null, null, null, null
-                            )
+                            patchProfile(activityLevel = act)
                             triggerSavedToast()
                             showActivitySheet = false
                         }
@@ -795,12 +1103,9 @@ fun SettingsScreen(
                         title = sport.label,
                         subtitle = sport.subtitle,
                         selectedCheckmark = currentSport == sport,
-                        checkmarkTint = KinetixTokens.Colors.Hydration,
+                        checkmarkTint = KinetixTokens.Colors.Accent,
                         onClick = {
-                            onUpdateProfile(
-                                null, null, null, null, null, null, null, null,
-                                null, null, null, null, null, null, null, null, null, sport
-                            )
+                            patchProfile(sportType = sport)
                             triggerSavedToast()
                             showSportSheet = false
                         }
@@ -824,16 +1129,275 @@ fun SettingsScreen(
                         title = goal.label,
                         subtitle = goal.subtitle,
                         selectedCheckmark = currentNGoal == goal,
-                        checkmarkTint = KinetixTokens.Colors.Calories,
+                        checkmarkTint = KinetixTokens.Colors.Accent,
                         onClick = {
-                            onUpdateProfile(
-                                null, null, null, null, null, null, goal, null,
-                                null, null, null, null, null, null, null, null, null, null
-                            )
+                            patchProfile(nutritionGoal = goal)
                             triggerSavedToast()
                             showNutritionGoalSheet = false
                         }
                     )
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+
+    if (showWakeDialog) {
+        var hourText by remember(profile.wakeTimeMinutes) { mutableStateOf((profile.wakeTimeMinutes / 60).toString()) }
+        var minText by remember(profile.wakeTimeMinutes) { mutableStateOf((profile.wakeTimeMinutes % 60).toString()) }
+        AlertDialog(
+            onDismissRequest = { showWakeDialog = false },
+            containerColor = KinetixTokens.Colors.Surface,
+            titleContentColor = KinetixTokens.Colors.TextPrimary,
+            textContentColor = KinetixTokens.Colors.TextSecondary,
+            title = { Text("Wake-Up Time") },
+            text = {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = hourText,
+                        onValueChange = { hourText = it.filter(Char::isDigit).take(2) },
+                        label = { Text("Hour (0–23)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = minText,
+                        onValueChange = { minText = it.filter(Char::isDigit).take(2) },
+                        label = { Text("Minute") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val h = (hourText.toIntOrNull() ?: 7).coerceIn(0, 23)
+                        val m = (minText.toIntOrNull() ?: 0).coerceIn(0, 59)
+                        patchProfile(wakeTimeMinutes = h * 60 + m)
+                        triggerSavedToast()
+                        showWakeDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = KinetixTokens.Colors.Accent,
+                        contentColor = KinetixTokens.Colors.TextPrimary
+                    )
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWakeDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showCustomTargetsDialog) {
+        var kcalText by remember(profile.customKcalTarget) {
+            mutableStateOf(if (profile.customKcalTarget > 0) profile.customKcalTarget.toString() else "")
+        }
+        var proteinText by remember(profile.customProteinTargetG) {
+            mutableStateOf(if (profile.customProteinTargetG > 0) profile.customProteinTargetG.toString() else "")
+        }
+        AlertDialog(
+            onDismissRequest = { showCustomTargetsDialog = false },
+            containerColor = KinetixTokens.Colors.Surface,
+            titleContentColor = KinetixTokens.Colors.TextPrimary,
+            textContentColor = KinetixTokens.Colors.TextSecondary,
+            title = { Text("Custom Nutrition Targets") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Leave blank to use your goal-driven Mifflin-St Jeor calculation automatically.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = KinetixTokens.Colors.TextSecondary
+                    )
+                    OutlinedTextField(
+                        value = kcalText,
+                        onValueChange = { kcalText = it.filter(Char::isDigit).take(4) },
+                        label = { Text("Calorie target (kcal, blank = Auto)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = proteinText,
+                        onValueChange = { proteinText = it.filter(Char::isDigit).take(3) },
+                        label = { Text("Protein target (g, blank = Auto)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        patchProfile(
+                            customKcalTarget = kcalText.toIntOrNull()?.coerceIn(1000, 8000) ?: 0,
+                            customProteinTargetG = proteinText.toIntOrNull()?.coerceIn(40, 450) ?: 0
+                        )
+                        triggerSavedToast()
+                        showCustomTargetsDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = KinetixTokens.Colors.Accent,
+                        contentColor = KinetixTokens.Colors.TextPrimary
+                    )
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            patchProfile(customKcalTarget = 0, customProteinTargetG = 0)
+                            triggerSavedToast()
+                            showCustomTargetsDialog = false
+                        }
+                    ) { Text("Reset Auto") }
+                    TextButton(onClick = { showCustomTargetsDialog = false }) { Text("Cancel") }
+                }
+            }
+        )
+    }
+
+    if (showRenameDialog) {
+        var renameDraft by remember(showRenameDialog, profile.displayName) {
+            mutableStateOf(
+                if (profile.displayName.trim().equals("Athlete", ignoreCase = true)) ""
+                else profile.displayName
+            )
+        }
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            containerColor = KinetixTokens.Colors.Surface,
+            titleContentColor = KinetixTokens.Colors.TextPrimary,
+            textContentColor = KinetixTokens.Colors.TextSecondary,
+            title = { Text("Edit Name") },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it.take(40) },
+                    label = { Text("Athlete Name") },
+                    placeholder = { Text("Enter your name") },
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Words,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            val cleaned = renameDraft.trim().take(40)
+                            if (cleaned.isNotBlank()) {
+                                patchProfile(displayName = cleaned)
+                                triggerSavedToast()
+                                showRenameDialog = false
+                            }
+                        }
+                    ),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rename_athlete_dialog_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val cleaned = renameDraft.trim().take(40)
+                        if (cleaned.isNotBlank()) {
+                            patchProfile(displayName = cleaned)
+                            triggerSavedToast()
+                            showRenameDialog = false
+                        }
+                    },
+                    enabled = renameDraft.trim().isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = KinetixTokens.Colors.Accent,
+                        contentColor = KinetixTokens.Colors.TextPrimary
+                    ),
+                    modifier = Modifier.testTag("confirm_rename_athlete_btn")
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    editingRingMetric?.let { metric ->
+        val selectedColor = when (metric) {
+            ActivityRingMetric.CALORIES -> ringColors.calories
+            ActivityRingMetric.PROTEIN -> ringColors.protein
+            ActivityRingMetric.STEPS -> ringColors.steps
+            ActivityRingMetric.WATER -> ringColors.water
+        }
+        BottomSheet(
+            title = "${metric.label} Ring Color",
+            subtitle = "Curated Apple dark-mode palette",
+            onDismiss = { editingRingMetric = null }
+        ) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                AppleRingColor.entries.forEach { paletteColor ->
+                    val isSelected = paletteColor == selectedColor
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .width(72.dp)
+                            .minimumInteractiveComponentSize()
+                            .clip(KinetixTokens.Radius.NestedShape)
+                            .clickable {
+                                view.performKinetixHaptic(
+                                    hapticsEnabled,
+                                    HapticFeedbackConstants.CLOCK_TICK
+                                )
+                                val updated = when (metric) {
+                                    ActivityRingMetric.CALORIES -> ringColors.copy(calories = paletteColor)
+                                    ActivityRingMetric.PROTEIN -> ringColors.copy(protein = paletteColor)
+                                    ActivityRingMetric.STEPS -> ringColors.copy(steps = paletteColor)
+                                    ActivityRingMetric.WATER -> ringColors.copy(water = paletteColor)
+                                }
+                                onUpdateRingColors(updated)
+                                triggerSavedToast()
+                                editingRingMetric = null
+                            }
+                            .padding(vertical = 6.dp, horizontal = 4.dp)
+                            .semantics {
+                                selected = isSelected
+                                contentDescription = "${paletteColor.label} ring color"
+                            }
+                            .testTag("ring_palette_${paletteColor.name.lowercase()}")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .then(
+                                    if (isSelected) {
+                                        Modifier
+                                            .border(2.5.dp, KinetixTokens.Colors.TextPrimary, CircleShape)
+                                            .padding(4.dp)
+                                    } else {
+                                        Modifier.padding(4.dp)
+                                    }
+                                )
+                                .clip(CircleShape)
+                                .background(paletteColor.base)
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = paletteColor.label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                            ),
+                            color = if (isSelected) KinetixTokens.Colors.TextPrimary else KinetixTokens.Colors.TextSecondary,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(16.dp))

@@ -1,10 +1,57 @@
 package com.example.domain.model
 
 import androidx.compose.runtime.Immutable
+import kotlin.math.round
 
 enum class Sex(val label: String) {
     MALE("Male"),
     FEMALE("Female")
+}
+
+enum class WeightUnit(val label: String) {
+    KG("kg"),
+    LB("lb");
+
+    fun toDisplay(weightKg: Double): Double {
+        if (this == KG) return roundToHalf(weightKg)
+        return roundToHalf(weightKg * KG_TO_LB)
+    }
+
+    fun toKg(displayValue: Double): Double {
+        if (this == KG) return displayValue.coerceAtLeast(0.0)
+        return (displayValue / KG_TO_LB).coerceAtLeast(0.0)
+    }
+
+    fun stepIncrementDisplay(): Double = if (this == KG) 2.5 else 5.0
+
+    fun formatValue(weightKg: Double): String {
+        val v = toDisplay(weightKg)
+        return if (v % 1.0 == 0.0) "${v.toInt()} $label" else "${"%.1f".format(v)} $label"
+    }
+
+    fun formatShort(weightKg: Double): String {
+        val v = toDisplay(weightKg)
+        return if (v % 1.0 == 0.0) "${v.toInt()}" else "${"%.1f".format(v)}"
+    }
+
+    companion object {
+        private const val KG_TO_LB = 2.20462262
+        private fun roundToHalf(v: Double): Double = round(v * 2.0) / 2.0
+    }
+}
+
+enum class SetType(val label: String, val badge: String) {
+    WARMUP("Warmup", "W"),
+    WORKING("Working", "S"),
+    DROP("Drop", "D"),
+    FAILURE("Failure", "F");
+
+    fun next(): SetType = when (this) {
+        WARMUP -> WORKING
+        WORKING -> DROP
+        DROP -> FAILURE
+        FAILURE -> WARMUP
+    }
 }
 
 enum class ActivityLevel(
@@ -76,6 +123,14 @@ enum class TrainingGoal(
         repMin = 12,
         repMax = 20,
         restSeconds = 60
+    ),
+    CUSTOM(
+        label = "Custom",
+        subtitle = "Your custom sets, rep range & rest prescription",
+        defaultSets = 3,
+        repMin = 8,
+        repMax = 12,
+        restSeconds = 90
     )
 }
 
@@ -100,6 +155,10 @@ enum class SplitPreset(
     DOUBLE_MUSCLE(
         "6-Day Double Muscle (Default)",
         "Mon–Sat training · Chest+Tri · Back+Bi · Shoulders+Abs · Legs · Sunday Rest"
+    ),
+    FOUR_DAY(
+        "4-Day Upper / Lower Muscle Split",
+        "Chest + Triceps · Back + Biceps · Legs · Shoulders"
     ),
     PPL("Push · Pull · Legs", "3-day push, pull & legs split")
 }
@@ -128,6 +187,21 @@ data class SetRepPrescription(
     val repMax: Int,
     val restSeconds: Int,
     val note: String
+)
+
+@Immutable
+data class SplitGoalDiffItem(
+    val splitExerciseId: Long,
+    val dayName: String,
+    val exerciseName: String,
+    val oldSets: Int,
+    val oldRepMin: Int,
+    val oldRepMax: Int,
+    val oldRestSeconds: Int,
+    val newSets: Int,
+    val newRepMin: Int,
+    val newRepMax: Int,
+    val newRestSeconds: Int
 )
 
 @Immutable

@@ -134,7 +134,9 @@ class DashboardViewModel(
             activityLevel = activity,
             nutritionGoal = nGoal,
             cutDeficitPct = profile.cutDeficitPct,
-            proteinPerKg = profile.proteinPerKg
+            proteinPerKg = profile.proteinPerKg,
+            customKcalTarget = profile.customKcalTarget,
+            customProteinTargetG = profile.customProteinTargetG
         )
         val waterTarget = waterState?.targetMl ?: WaterScheduleCalculator.dailyTargetMl(
             profile.weightKg,

@@ -33,19 +33,19 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
-import androidx.compose.material.icons.rounded.Alarm
-import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FitnessCenter
-import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.Restaurant
-import androidx.compose.material.icons.rounded.WaterDrop
-import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material.icons.automirrored.outlined.DirectionsWalk
+import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.FitnessCenter
+import androidx.compose.material.icons.outlined.LocalFireDepartment
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Restaurant
+import androidx.compose.material.icons.outlined.WaterDrop
+import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -59,12 +59,16 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -78,20 +82,28 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.domain.calculator.WaterScheduleCalculator
 import com.example.domain.model.SportDiscipline
 import com.example.domain.model.TrainingGoal
+import com.example.ui.components.ActivityRingMetric
 import com.example.ui.components.AppleCollapsedNavBar
+import com.example.ui.components.AppleCustomSlider
 import com.example.ui.components.AppleFitnessRingsHero
 import com.example.ui.components.AppleLargeTitleHeader
+import com.example.ui.components.BottomSheet
 import com.example.ui.components.CalorieRingGauge
 import com.example.ui.components.Card
 import com.example.ui.components.LocalPhotoImage
 import com.example.ui.components.MacroProgressRow
 import com.example.ui.components.PrimaryButton
+import com.example.ui.components.SegmentedControl
 import com.example.ui.components.StatChip
 import com.example.ui.components.applePressScale
 import com.example.ui.theme.KinetixTokens
+import com.example.ui.theme.LocalHapticsEnabled
+import com.example.ui.theme.LocalRingColors
+import com.example.ui.theme.performKinetixHaptic
 import com.example.ui.theme.rememberReduceAnimations
 import com.example.ui.viewmodel.TodayUiState
 import java.time.format.DateTimeFormatter
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -103,6 +115,10 @@ fun TodayScreen(
     onRequestExactAlarmSettings: () -> Unit,
     onStartStepListener: () -> Unit,
     onRefreshPermissions: () -> Unit,
+    onEditCaloriesGoal: (Int) -> Unit = {},
+    onEditProteinGoal: (Int) -> Unit = {},
+    onEditStepGoal: (Int) -> Unit = {},
+    onEditWaterGoal: (Double) -> Unit = {},
     onNavigateToWorkout: () -> Unit,
     onNavigateToNutrition: () -> Unit,
     onNavigateToInsights: () -> Unit,
@@ -110,6 +126,7 @@ fun TodayScreen(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val hapticsEnabled = LocalHapticsEnabled.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val reduceMotion = rememberReduceAnimations()
     val listState = rememberLazyListState()
@@ -162,6 +179,8 @@ fun TodayScreen(
 
     var showWakeOverrideDialog by remember { mutableStateOf(false) }
     var showCustomWaterDialog by remember { mutableStateOf(false) }
+    var editingGoalMetric by remember { mutableStateOf<ActivityRingMetric?>(null) }
+    val ringColors = LocalRingColors.current
 
     val displayName = remember(state.profile.displayName) {
         val raw = state.profile.displayName.trim().ifBlank { "Athlete" }
@@ -184,12 +203,11 @@ fun TodayScreen(
         (state.consumedProteinG / state.macroTargets.proteinG.toDouble()).toFloat()
     } else 0f
     val stepRatio = if (state.stepGoal > 0) {
-        (state.stepsToday.toFloat() / state.stepGoal.toFloat()).coerceIn(0f, 1f)
+        state.stepsToday.toFloat() / state.stepGoal.toFloat()
     } else 0f
     val waterRatio = if (state.waterTargetMl > 0) {
-        (state.waterConsumedMl.toFloat() / state.waterTargetMl.toFloat()).coerceIn(0f, 1f)
+        state.waterConsumedMl.toFloat() / state.waterTargetMl.toFloat()
     } else 0f
-    val standProgress = (stepRatio + waterRatio) / 2f
 
     Box(
         modifier = Modifier
@@ -234,7 +252,7 @@ fun TodayScreen(
                                     modifier = Modifier
                                         .size(44.dp)
                                         .clip(CircleShape)
-                                        .background(KinetixTokens.Colors.NestedSurface),
+                                        .background(KinetixTokens.Colors.Surface2),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
@@ -248,7 +266,7 @@ fun TodayScreen(
                         PrimaryButton(
                             text = if (state.hasActiveWorkout) "Resume" else "Train",
                             onClick = onNavigateToWorkout,
-                            icon = Icons.Rounded.FitnessCenter,
+                            icon = Icons.Outlined.FitnessCenter,
                             modifier = Modifier.testTag("today_quick_workout_btn")
                         )
                     }
@@ -262,17 +280,17 @@ fun TodayScreen(
                         style = MaterialTheme.typography.titleLarge,
                         color = KinetixTokens.Colors.TextPrimary
                     )
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(12.dp))
                     AppleFitnessRingsHero(
-                        moveProgress = moveProgress,
-                        moveValueLarge = "${state.consumedKcal}",
-                        moveTargetLabel = "/ ${state.macroTargets.targetKcal} kcal",
-                        exerciseProgress = proteinProgress,
-                        exerciseValueLarge = "${state.consumedProteinG.toInt()}g",
-                        exerciseTargetLabel = "/ ${state.macroTargets.proteinG}g",
-                        standProgress = standProgress,
-                        standValueLarge = "${state.waterConsumedMl} ml",
-                        standTargetLabel = "· ${state.stepsToday} steps"
+                        caloriesConsumed = state.consumedKcal,
+                        caloriesTarget = state.macroTargets.targetKcal,
+                        proteinConsumedG = state.consumedProteinG.roundToInt(),
+                        proteinTargetG = state.macroTargets.proteinG,
+                        stepsToday = state.stepsToday.toInt(),
+                        stepsTarget = state.stepGoal,
+                        waterConsumedMl = state.waterConsumedMl,
+                        waterTargetMl = state.waterTargetMl,
+                        onEditMetricGoal = { metric -> editingGoalMetric = metric }
                     )
                 }
             }
@@ -291,10 +309,10 @@ fun TodayScreen(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Favorite,
+                                    imageVector = Icons.Outlined.FavoriteBorder,
                                     contentDescription = null,
-                                    tint = KinetixTokens.Colors.Cycle,
-                                    modifier = Modifier.size(18.dp)
+                                    tint = KinetixTokens.Colors.Accent,
+                                    modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
@@ -309,8 +327,8 @@ fun TodayScreen(
                             }
                             StatChip(
                                 text = if (summary != null) "Next ${summary.predictedNextDateLabel}" else "Log period",
-                                foregroundColor = KinetixTokens.Colors.Cycle,
-                                backgroundColor = KinetixTokens.Colors.CycleMutedBg
+                                foregroundColor = KinetixTokens.Colors.Accent,
+                                backgroundColor = KinetixTokens.Colors.AccentSoft
                             )
                         }
                         if (summary != null) {
@@ -334,10 +352,10 @@ fun TodayScreen(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
-                                imageVector = Icons.Rounded.Restaurant,
+                                imageVector = Icons.Outlined.Restaurant,
                                 contentDescription = null,
-                                tint = KinetixTokens.Colors.Calories,
-                                modifier = Modifier.size(18.dp)
+                                tint = ringColors.calories.base,
+                                modifier = Modifier.size(20.dp)
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
@@ -350,11 +368,11 @@ fun TodayScreen(
                             onClick = onNavigateToNutrition,
                             modifier = Modifier.testTag("today_log_food_btn")
                         ) {
-                            Text("Log Food", color = KinetixTokens.Colors.Calories)
+                            Text("Log Food", color = KinetixTokens.Colors.Accent)
                             Icon(
-                                imageVector = Icons.Rounded.ChevronRight,
+                                imageVector = Icons.Outlined.ChevronRight,
                                 contentDescription = null,
-                                tint = KinetixTokens.Colors.Calories,
+                                tint = KinetixTokens.Colors.Accent,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -368,7 +386,7 @@ fun TodayScreen(
                             consumedKcal = state.consumedKcal,
                             targetKcal = state.macroTargets.targetKcal,
                             size = 114.dp,
-                            accentColor = KinetixTokens.Colors.Calories
+                            accentColor = ringColors.calories.base
                         )
                         Spacer(Modifier.width(16.dp))
                         Column(
@@ -379,7 +397,7 @@ fun TodayScreen(
                                 label = "Protein",
                                 consumedG = state.consumedProteinG,
                                 targetG = state.macroTargets.proteinG,
-                                color = KinetixTokens.Colors.Protein
+                                color = ringColors.protein.base
                             )
                             MacroProgressRow(
                                 label = "Carbs",
@@ -406,7 +424,7 @@ fun TodayScreen(
 
             item(key = "hydration") {
                 val waterProgress by animateFloatAsState(
-                    targetValue = waterRatio,
+                    targetValue = waterRatio.coerceIn(0f, 1f),
                     animationSpec = KinetixTokens.Motion.ringSpring(reduceMotion),
                     label = "waterProgress"
                 )
@@ -426,10 +444,10 @@ fun TodayScreen(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
-                                imageVector = Icons.Rounded.WaterDrop,
+                                imageVector = Icons.Outlined.WaterDrop,
                                 contentDescription = null,
-                                tint = KinetixTokens.Colors.Hydration,
-                                modifier = Modifier.size(18.dp)
+                                tint = ringColors.water.base,
+                                modifier = Modifier.size(20.dp)
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
@@ -441,7 +459,7 @@ fun TodayScreen(
                         Text(
                             text = "$animatedWaterMl / ${state.waterTargetMl} ml",
                             style = MaterialTheme.typography.labelLarge,
-                            color = KinetixTokens.Colors.Hydration
+                            color = KinetixTokens.Colors.TextPrimary
                         )
                     }
                     Spacer(Modifier.height(10.dp))
@@ -450,14 +468,19 @@ fun TodayScreen(
                             .fillMaxWidth()
                             .height(7.dp)
                             .clip(CircleShape)
-                            .background(KinetixTokens.Colors.Hydration.copy(alpha = 0.18f))
+                            .background(ringColors.water.track)
                     ) {
+                        val waterScale = waterProgress.coerceAtLeast(if (state.waterConsumedMl > 0) 0.03f else 0f)
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(waterProgress.coerceAtLeast(if (state.waterConsumedMl > 0) 0.03f else 0f))
+                                .fillMaxWidth()
                                 .height(7.dp)
+                                .graphicsLayer {
+                                    scaleX = waterScale
+                                    transformOrigin = TransformOrigin(0f, 0.5f)
+                                }
                                 .clip(CircleShape)
-                                .background(KinetixTokens.Colors.Hydration)
+                                .background(ringColors.water.base)
                         )
                     }
                     Spacer(Modifier.height(12.dp))
@@ -469,7 +492,7 @@ fun TodayScreen(
                         WaterQuickPill(
                             label = "1 Glass (250ml)",
                             onClick = {
-                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                view.performKinetixHaptic(hapticsEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
                                 onLogWater(250)
                             },
                             modifier = Modifier.testTag("log_water_250_btn")
@@ -477,7 +500,7 @@ fun TodayScreen(
                         WaterQuickPill(
                             label = "Cup (150ml)",
                             onClick = {
-                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                view.performKinetixHaptic(hapticsEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
                                 onLogWater(150)
                             },
                             modifier = Modifier.testTag("log_water_150_btn")
@@ -485,7 +508,7 @@ fun TodayScreen(
                         WaterQuickPill(
                             label = "Bottle (500ml)",
                             onClick = {
-                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                view.performKinetixHaptic(hapticsEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
                                 onLogWater(500)
                             },
                             modifier = Modifier.testTag("log_water_500_btn")
@@ -493,8 +516,8 @@ fun TodayScreen(
                         Surface(
                             onClick = { showCustomWaterDialog = true },
                             shape = KinetixTokens.Radius.ControlShape,
-                            color = KinetixTokens.Colors.NestedSurface,
-                            border = BorderStroke(0.5.dp, KinetixTokens.Colors.Hairline),
+                            color = KinetixTokens.Colors.Surface2,
+                            border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator),
                             modifier = Modifier
                                 .height(48.dp)
                                 .applePressScale()
@@ -534,16 +557,16 @@ fun TodayScreen(
                                 modifier = Modifier.testTag("im_up_btn")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.WbSunny,
+                                    imageVector = Icons.Outlined.WbSunny,
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp),
-                                    tint = KinetixTokens.Colors.Fat
+                                    tint = KinetixTokens.Colors.TextSecondary
                                 )
                                 Spacer(Modifier.width(4.dp))
-                                Text("I'm up", color = KinetixTokens.Colors.Fat)
+                                Text("I'm up", color = KinetixTokens.Colors.TextPrimary)
                             }
                             TextButton(onClick = { showWakeOverrideDialog = true }) {
-                                Text("Wake", color = KinetixTokens.Colors.Hydration)
+                                Text("Wake", color = KinetixTokens.Colors.Accent)
                             }
                         }
                     }
@@ -573,25 +596,27 @@ fun TodayScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(48.dp),
-                                    shape = KinetixTokens.Radius.ControlShape
+                                    shape = KinetixTokens.Radius.ControlShape,
+                                    border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator)
                                 ) {
-                                    Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Outlined.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp), tint = KinetixTokens.Colors.Accent)
                                     Spacer(Modifier.width(8.dp))
-                                    Text("Allow Hydration Notifications")
+                                    Text("Allow Hydration Notifications", color = KinetixTokens.Colors.TextPrimary)
                                 }
                             }
                             if (!state.canScheduleExactAlarms) {
                                 OutlinedButton(
                                     onClick = onRequestExactAlarmSettings,
                                     shape = KinetixTokens.Radius.ControlShape,
+                                    border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(48.dp)
                                         .testTag("exact_alarm_permission_btn")
                                 ) {
-                                    Icon(Icons.Rounded.Alarm, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Outlined.Alarm, contentDescription = null, modifier = Modifier.size(18.dp), tint = KinetixTokens.Colors.Accent)
                                     Spacer(Modifier.width(8.dp))
-                                    Text("Grant Exact Alarm Permission")
+                                    Text("Grant Exact Alarm Permission", color = KinetixTokens.Colors.TextPrimary)
                                 }
                             }
                         }
@@ -601,7 +626,7 @@ fun TodayScreen(
 
             item(key = "steps") {
                 val stepProgress by animateFloatAsState(
-                    targetValue = stepRatio,
+                    targetValue = stepRatio.coerceIn(0f, 1f),
                     animationSpec = KinetixTokens.Motion.ringSpring(reduceMotion),
                     label = "stepProgress"
                 )
@@ -618,9 +643,9 @@ fun TodayScreen(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.DirectionsWalk,
+                                imageVector = Icons.AutoMirrored.Outlined.DirectionsWalk,
                                 contentDescription = null,
-                                tint = KinetixTokens.Colors.Hydration,
+                                tint = ringColors.steps.base,
                                 modifier = Modifier.size(20.dp)
                             )
                             Spacer(Modifier.width(8.dp))
@@ -632,8 +657,8 @@ fun TodayScreen(
                         }
                         StatChip(
                             text = if (state.isStepSensorAvailable) "HW Batched" else "No HW Sensor",
-                            foregroundColor = KinetixTokens.Colors.Hydration,
-                            backgroundColor = KinetixTokens.Colors.HydrationMutedBg
+                            foregroundColor = KinetixTokens.Colors.TextSecondary,
+                            backgroundColor = KinetixTokens.Colors.Surface2
                         )
                     }
                     Spacer(Modifier.height(10.dp))
@@ -659,14 +684,19 @@ fun TodayScreen(
                             .fillMaxWidth()
                             .height(7.dp)
                             .clip(CircleShape)
-                            .background(KinetixTokens.Colors.Hydration.copy(alpha = 0.18f))
+                            .background(ringColors.steps.track)
                     ) {
+                        val stepScale = stepProgress.coerceAtLeast(if (state.stepsToday > 0) 0.03f else 0f)
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(stepProgress.coerceAtLeast(if (state.stepsToday > 0) 0.03f else 0f))
+                                .fillMaxWidth()
                                 .height(7.dp)
+                                .graphicsLayer {
+                                    scaleX = stepScale
+                                    transformOrigin = TransformOrigin(0f, 0.5f)
+                                }
                                 .clip(CircleShape)
-                                .background(KinetixTokens.Colors.Hydration)
+                                .background(ringColors.steps.base)
                         )
                     }
                     if (!hasActivityPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -674,8 +704,8 @@ fun TodayScreen(
                         PrimaryButton(
                             text = "Enable Step Counter",
                             onClick = { activityPermLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION) },
-                            containerColor = KinetixTokens.Colors.HydrationMutedBg,
-                            contentColor = KinetixTokens.Colors.Hydration,
+                            containerColor = KinetixTokens.Colors.AccentSoft,
+                            contentColor = KinetixTokens.Colors.Accent,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("grant_step_permission_btn")
@@ -696,9 +726,9 @@ fun TodayScreen(
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Bolt,
+                                imageVector = Icons.Outlined.Bolt,
                                 contentDescription = null,
-                                tint = KinetixTokens.Colors.Workout,
+                                tint = KinetixTokens.Colors.Accent,
                                 modifier = Modifier.size(20.dp)
                             )
                             Spacer(Modifier.width(8.dp))
@@ -712,7 +742,7 @@ fun TodayScreen(
                                 Text(
                                     text = "${state.prescription.sets} sets × ${state.prescription.repMin}–${state.prescription.repMax} reps · ${state.prescription.restSeconds}s rest",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = KinetixTokens.Colors.Workout
+                                    color = KinetixTokens.Colors.Accent
                                 )
                             }
                         }
@@ -723,9 +753,9 @@ fun TodayScreen(
                                 color = KinetixTokens.Colors.TextSecondary
                             )
                             Icon(
-                                imageVector = Icons.Rounded.ChevronRight,
+                                imageVector = Icons.Outlined.ChevronRight,
                                 contentDescription = null,
-                                tint = KinetixTokens.Colors.TextTertiary,
+                                tint = KinetixTokens.Colors.TextSecondary,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -748,7 +778,7 @@ fun TodayScreen(
                 TextButton(onClick = onNavigateToWorkout) {
                     Text(
                         text = if (state.hasActiveWorkout) "Resume" else "Train",
-                        color = KinetixTokens.Colors.Workout,
+                        color = KinetixTokens.Colors.Accent,
                         style = MaterialTheme.typography.labelLarge
                     )
                 }
@@ -761,7 +791,7 @@ fun TodayScreen(
         var minInput by remember { mutableStateOf((state.profile.wakeTimeMinutes % 60).toString()) }
         AlertDialog(
             onDismissRequest = { showWakeOverrideDialog = false },
-            containerColor = KinetixTokens.Colors.CardSurface,
+            containerColor = KinetixTokens.Colors.Surface,
             titleContentColor = KinetixTokens.Colors.TextPrimary,
             textContentColor = KinetixTokens.Colors.TextSecondary,
             title = { Text("Override Wake Time") },
@@ -792,8 +822,8 @@ fun TodayScreen(
                         showWakeOverrideDialog = false
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = KinetixTokens.Colors.Hydration,
-                        contentColor = KinetixTokens.Colors.OnHydration
+                        containerColor = KinetixTokens.Colors.Accent,
+                        contentColor = KinetixTokens.Colors.TextPrimary
                     )
                 ) { Text("Update Schedule") }
             },
@@ -807,7 +837,7 @@ fun TodayScreen(
         var mlInput by remember { mutableStateOf("350") }
         AlertDialog(
             onDismissRequest = { showCustomWaterDialog = false },
-            containerColor = KinetixTokens.Colors.CardSurface,
+            containerColor = KinetixTokens.Colors.Surface,
             titleContentColor = KinetixTokens.Colors.TextPrimary,
             textContentColor = KinetixTokens.Colors.TextSecondary,
             title = { Text("Custom Water Amount") },
@@ -821,7 +851,8 @@ fun TodayScreen(
                             Surface(
                                 onClick = { mlInput = ml.toString() },
                                 shape = KinetixTokens.Radius.PillShape,
-                                color = KinetixTokens.Colors.NestedSurface
+                                color = KinetixTokens.Colors.Surface2,
+                                border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator)
                             ) {
                                 Text(
                                     text = "$ml ml · $tag",
@@ -848,13 +879,13 @@ fun TodayScreen(
                 Button(
                     onClick = {
                         val ml = mlInput.toIntOrNull()?.coerceIn(25, 3000) ?: 250
-                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        view.performKinetixHaptic(hapticsEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
                         onLogWater(ml)
                         showCustomWaterDialog = false
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = KinetixTokens.Colors.Hydration,
-                        contentColor = KinetixTokens.Colors.OnHydration
+                        containerColor = KinetixTokens.Colors.Accent,
+                        contentColor = KinetixTokens.Colors.TextPrimary
                     ),
                     modifier = Modifier.testTag("confirm_custom_water_btn")
                 ) { Text("Add Water") }
@@ -863,6 +894,223 @@ fun TodayScreen(
                 TextButton(onClick = { showCustomWaterDialog = false }) { Text("Cancel") }
             }
         )
+    }
+
+    editingGoalMetric?.let { metric ->
+        EditMetricGoalSheet(
+            metric = metric,
+            state = state,
+            onSaveCaloriesGoal = onEditCaloriesGoal,
+            onSaveProteinGoal = onEditProteinGoal,
+            onSaveStepGoal = onEditStepGoal,
+            onSaveWaterGoal = onEditWaterGoal,
+            onDismiss = { editingGoalMetric = null }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EditMetricGoalSheet(
+    metric: ActivityRingMetric,
+    state: TodayUiState,
+    onSaveCaloriesGoal: (Int) -> Unit,
+    onSaveProteinGoal: (Int) -> Unit,
+    onSaveStepGoal: (Int) -> Unit,
+    onSaveWaterGoal: (Double) -> Unit,
+    onDismiss: () -> Unit
+) {
+    when (metric) {
+        ActivityRingMetric.CALORIES -> {
+            var isAuto by remember(state.profile.customKcalTarget) {
+                mutableStateOf(state.profile.customKcalTarget <= 0)
+            }
+            var kcalText by remember(state.profile.customKcalTarget, state.macroTargets.targetKcal) {
+                mutableStateOf(
+                    (if (state.profile.customKcalTarget > 0) state.profile.customKcalTarget else state.macroTargets.targetKcal)
+                        .toString()
+                )
+            }
+            BottomSheet(
+                title = "Calories Goal",
+                subtitle = "Switch between goal-based TDEE or custom kcal target",
+                onDismiss = onDismiss
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SegmentedControl(
+                        options = listOf(true, false),
+                        selected = isAuto,
+                        labelFor = { if (it) "Auto (TDEE)" else "Custom" },
+                        onSelect = { isAuto = it },
+                        tagPrefix = "calories_goal_mode"
+                    )
+                    if (!isAuto) {
+                        OutlinedTextField(
+                            value = kcalText,
+                            onValueChange = { kcalText = it.filter(Char::isDigit).take(4) },
+                            label = { Text("Daily Calories (kcal)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        Text(
+                            text = "Calculated automatically from your biometrics & goal (${state.macroTargets.tdeeKcal} kcal TDEE).",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = KinetixTokens.Colors.TextSecondary
+                        )
+                    }
+                    PrimaryButton(
+                        text = "Save Calories Goal",
+                        onClick = {
+                            if (isAuto) onSaveCaloriesGoal(0)
+                            else onSaveCaloriesGoal(kcalText.toIntOrNull()?.coerceIn(1000, 8000) ?: state.macroTargets.targetKcal)
+                            onDismiss()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
+        }
+
+        ActivityRingMetric.PROTEIN -> {
+            var isAuto by remember(state.profile.customProteinTargetG) {
+                mutableStateOf(state.profile.customProteinTargetG <= 0)
+            }
+            var proteinText by remember(state.profile.customProteinTargetG, state.macroTargets.proteinG) {
+                mutableStateOf(
+                    (if (state.profile.customProteinTargetG > 0) state.profile.customProteinTargetG else state.macroTargets.proteinG)
+                        .toString()
+                )
+            }
+            BottomSheet(
+                title = "Protein Goal",
+                subtitle = "Auto-scaled by lean target or fixed daily grams",
+                onDismiss = onDismiss
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SegmentedControl(
+                        options = listOf(true, false),
+                        selected = isAuto,
+                        labelFor = { if (it) "Auto (${"%.1f".format(state.profile.proteinPerKg)} g/kg)" else "Custom" },
+                        onSelect = { isAuto = it },
+                        tagPrefix = "protein_goal_mode"
+                    )
+                    if (!isAuto) {
+                        OutlinedTextField(
+                            value = proteinText,
+                            onValueChange = { proteinText = it.filter(Char::isDigit).take(3) },
+                            label = { Text("Daily Protein (g)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        Text(
+                            text = "Calculated automatically at ${"%.1f".format(state.profile.proteinPerKg)} g/kg (${state.macroTargets.proteinG}g).",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = KinetixTokens.Colors.TextSecondary
+                        )
+                    }
+                    PrimaryButton(
+                        text = "Save Protein Goal",
+                        onClick = {
+                            if (isAuto) onSaveProteinGoal(0)
+                            else onSaveProteinGoal(proteinText.toIntOrNull()?.coerceIn(40, 450) ?: state.macroTargets.proteinG)
+                            onDismiss()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
+        }
+
+        ActivityRingMetric.STEPS -> {
+            var stepDraft by remember(state.stepGoal) {
+                mutableIntStateOf(state.stepGoal.coerceIn(5000, 15000))
+            }
+            BottomSheet(
+                title = "Daily Steps Goal",
+                subtitle = "Adjust daily movement target",
+                onDismiss = onDismiss
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    AppleCustomSlider(
+                        title = "Step Goal",
+                        valueText = "$stepDraft steps",
+                        value = stepDraft.toFloat(),
+                        valueRange = 5000f..15000f,
+                        stepSize = 500f,
+                        accentColor = KinetixTokens.Colors.Accent,
+                        onValueChange = { stepDraft = ((it / 500f).roundToInt() * 500).coerceIn(5000, 15000) }
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(7500, 10000, 12000).forEach { preset ->
+                            Surface(
+                                onClick = { stepDraft = preset },
+                                shape = KinetixTokens.Radius.PillShape,
+                                color = if (stepDraft == preset) KinetixTokens.Colors.AccentSoft else KinetixTokens.Colors.Surface2,
+                                border = BorderStroke(
+                                    KinetixTokens.Spacing.SeparatorWidth,
+                                    if (stepDraft == preset) KinetixTokens.Colors.Accent else KinetixTokens.Colors.Separator
+                                )
+                            ) {
+                                Text(
+                                    text = "$preset",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (stepDraft == preset) KinetixTokens.Colors.Accent else KinetixTokens.Colors.TextPrimary,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                    PrimaryButton(
+                        text = "Save Step Goal",
+                        onClick = {
+                            onSaveStepGoal(stepDraft)
+                            onDismiss()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
+        }
+
+        ActivityRingMetric.WATER -> {
+            var mlPerKgDraft by remember(state.profile.waterMlPerKg) {
+                mutableDoubleStateOf(state.profile.waterMlPerKg.coerceIn(30.0, 35.0))
+            }
+            val previewMl = WaterScheduleCalculator.dailyTargetMl(state.profile.weightKg, mlPerKgDraft)
+            BottomSheet(
+                title = "Hydration Goal",
+                subtitle = "Anchored to your bodyweight (30–35 ml/kg)",
+                onDismiss = onDismiss
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    AppleCustomSlider(
+                        title = "Hydration Rate",
+                        valueText = "${mlPerKgDraft.roundToInt()} ml/kg · $previewMl ml",
+                        value = mlPerKgDraft.toFloat(),
+                        valueRange = 30f..35f,
+                        stepSize = 1f,
+                        accentColor = KinetixTokens.Colors.Accent,
+                        onValueChange = { mlPerKgDraft = it.roundToInt().toDouble().coerceIn(30.0, 35.0) }
+                    )
+                    PrimaryButton(
+                        text = "Save Hydration Goal",
+                        onClick = {
+                            onSaveWaterGoal(mlPerKgDraft)
+                            onDismiss()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
+        }
     }
 }
 
@@ -875,7 +1123,8 @@ private fun WaterQuickPill(
     Surface(
         onClick = onClick,
         shape = KinetixTokens.Radius.ControlShape,
-        color = KinetixTokens.Colors.HydrationMutedBg,
+        color = KinetixTokens.Colors.Surface2,
+        border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator),
         modifier = modifier
             .height(48.dp)
             .applePressScale()
@@ -887,7 +1136,7 @@ private fun WaterQuickPill(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = KinetixTokens.Colors.Hydration
+                color = KinetixTokens.Colors.TextPrimary
             )
         }
     }

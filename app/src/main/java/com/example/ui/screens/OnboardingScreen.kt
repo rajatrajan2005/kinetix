@@ -221,7 +221,10 @@ fun OnboardingScreen(
                                 onCheckedChange = { trackCycle = it },
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = KinetixTokens.Colors.TextPrimary,
-                                    checkedTrackColor = KinetixTokens.Colors.Cycle
+                                    checkedTrackColor = KinetixTokens.Colors.Accent,
+                                    uncheckedThumbColor = KinetixTokens.Colors.TextSecondary,
+                                    uncheckedTrackColor = KinetixTokens.Colors.Surface2,
+                                    uncheckedBorderColor = KinetixTokens.Colors.Separator
                                 ),
                                 modifier = Modifier.testTag("onboarding_cycle_switch")
                             )
@@ -240,7 +243,7 @@ fun OnboardingScreen(
                         title = goal.label,
                         subtitle = goal.subtitle,
                         selectedCheckmark = trainingGoal == goal,
-                        checkmarkTint = KinetixTokens.Colors.Workout,
+                        checkmarkTint = KinetixTokens.Colors.Accent,
                         onClick = {
                             trainingGoal = goal
                             nutritionGoal = TrainingTuningCalculator.recommendedTargetsFor(goal).nutritionGoal
@@ -266,8 +269,8 @@ fun OnboardingScreen(
                             onClick = { activityLevel = level },
                             label = { Text(level.label) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = KinetixTokens.Colors.WorkoutMutedBg,
-                                selectedLabelColor = KinetixTokens.Colors.Workout
+                                selectedContainerColor = KinetixTokens.Colors.AccentSoft,
+                                selectedLabelColor = KinetixTokens.Colors.Accent
                             )
                         )
                     }
@@ -283,8 +286,8 @@ fun OnboardingScreen(
                             onClick = { nutritionGoal = goal },
                             label = { Text(goal.label) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = KinetixTokens.Colors.CaloriesMutedBg,
-                                selectedLabelColor = KinetixTokens.Colors.Calories
+                                selectedContainerColor = KinetixTokens.Colors.AccentSoft,
+                                selectedLabelColor = KinetixTokens.Colors.Accent
                             )
                         )
                     }
@@ -313,8 +316,8 @@ fun OnboardingScreen(
                             onClick = { sportDiscipline = sport },
                             label = { Text(sport.label) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = KinetixTokens.Colors.HydrationMutedBg,
-                                selectedLabelColor = KinetixTokens.Colors.Hydration
+                                selectedContainerColor = KinetixTokens.Colors.AccentSoft,
+                                selectedLabelColor = KinetixTokens.Colors.Accent
                             )
                         )
                     }
@@ -350,7 +353,7 @@ fun OnboardingScreen(
                 Text(
                     text = "Targets: ${previewMacros.targetKcal} kcal · ${previewMacros.proteinG}g P · ${previewMacros.carbsG}g C · ${previewMacros.fatG}g F · $previewWater ml · ${alignedTargets.stepGoal} steps",
                     style = MaterialTheme.typography.labelLarge,
-                    color = KinetixTokens.Colors.Workout
+                    color = KinetixTokens.Colors.Accent
                 )
             }
 

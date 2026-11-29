@@ -47,7 +47,9 @@ class NutritionRepository(
                 nutritionGoal = runCatching { NutritionGoal.valueOf(p.nutritionGoal) }
                     .getOrDefault(NutritionGoal.MAINTAIN),
                 cutDeficitPct = p.cutDeficitPct,
-                proteinPerKg = p.proteinPerKg
+                proteinPerKg = p.proteinPerKg,
+                customKcalTarget = p.customKcalTarget,
+                customProteinTargetG = p.customProteinTargetG
             )
         }
 

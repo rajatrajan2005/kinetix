@@ -4,17 +4,23 @@ import com.example.data.local.dao.ExerciseDao
 import com.example.data.local.dao.SplitDao
 import com.example.data.local.dao.WorkoutDao
 import com.example.data.local.entity.ExerciseEntity
+import com.example.data.local.entity.ExerciseOverrideEntity
+import com.example.data.local.entity.GoalRepProfileEntity
 import com.example.data.local.entity.SplitDayEntity
 import com.example.data.local.entity.SplitExerciseEntity
+import com.example.data.local.entity.SplitSetTemplateEntity
 import com.example.data.local.entity.WorkoutSessionEntity
 import com.example.data.local.entity.WorkoutSetEntity
 import com.example.domain.calculator.TrainingTuningCalculator
 import com.example.domain.model.MuscleWeeklyVolume
 import com.example.domain.model.OverloadSuggestion
+import com.example.domain.model.SetType
+import com.example.domain.model.SplitGoalDiffItem
 import com.example.domain.model.SplitPreset
 import com.example.domain.model.SportDiscipline
 import com.example.domain.model.TrainingGoal
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import java.util.concurrent.TimeUnit
 
@@ -27,6 +33,18 @@ class WorkoutRepository(
 
     fun observeAllSplitExercises(): Flow<List<SplitExerciseEntity>> =
         splitDao.observeAllSplitExercises()
+
+    fun observeAllSplitSets(): Flow<List<SplitSetTemplateEntity>> =
+        splitDao.observeAllSplitSets()
+
+    fun observeGoalProfiles(): Flow<List<GoalRepProfileEntity>> =
+        splitDao.observeGoalProfiles()
+
+    fun observeOverrideIds(): Flow<Set<String>> =
+        exerciseDao.observeAllOverrides().map { overrides -> overrides.map { it.exerciseId }.toSet() }
+
+    fun observeOverridesMap(): Flow<Map<String, ExerciseOverrideEntity>> =
+        exerciseDao.observeAllOverrides().map { list -> list.associateBy { it.exerciseId } }
 
     fun observeActiveSession(): Flow<WorkoutSessionEntity?> = workoutDao.observeActiveSession()
 
@@ -46,17 +64,70 @@ class WorkoutRepository(
         }
     }
 
-    fun observeMuscleGroups(): Flow<List<String>> = exerciseDao.observeMuscleGroups()
+    fun observeAllExercises(): Flow<List<ExerciseEntity>> =
+        combine(
+            exerciseDao.observeFiltered(muscleGroup = "", muscleHead = "", query = ""),
+            exerciseDao.observeAllOverrides()
+        ) { exercises, overrides ->
+            val overrideById = overrides.associateBy { it.exerciseId }
+            exercises.map { ex -> applyOverride(ex, overrideById[ex.id]) }
+                .sortedBy { it.name.lowercase() }
+        }
+
+    fun observeMuscleGroups(): Flow<List<String>> =
+        observeAllExercises().map { list ->
+            list.map { it.muscleGroup }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .sorted()
+        }
 
     fun observeHeadsForMuscle(muscleGroup: String): Flow<List<String>> =
-        exerciseDao.observeHeadsForMuscle(muscleGroup)
+        observeAllExercises().map { list ->
+            list.filter { muscleGroup.isBlank() || it.muscleGroup.equals(muscleGroup, ignoreCase = true) }
+                .map { it.muscleHead }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .sorted()
+        }
 
     fun observeFilteredExercises(
         muscleGroup: String,
         muscleHead: String,
         query: String
     ): Flow<List<ExerciseEntity>> =
-        exerciseDao.observeFiltered(muscleGroup, muscleHead, query)
+        observeAllExercises().map { all ->
+            val q = query.trim().lowercase()
+            all.filter { ex ->
+                val matchesMuscle = muscleGroup.isBlank() || ex.muscleGroup.equals(muscleGroup, ignoreCase = true)
+                val matchesHead = muscleHead.isBlank() || ex.muscleHead.equals(muscleHead, ignoreCase = true)
+                val matchesQuery = q.isBlank() ||
+                    ex.name.lowercase().contains(q) ||
+                    ex.muscleGroup.lowercase().contains(q) ||
+                    ex.muscleHead.lowercase().contains(q) ||
+                    ex.equipment.lowercase().contains(q)
+                matchesMuscle && matchesHead && matchesQuery
+            }
+        }
+
+    private fun applyOverride(ex: ExerciseEntity, ov: ExerciseOverrideEntity?): ExerciseEntity {
+        if (ov == null) return ex
+        return ex.copy(
+            name = ov.name.ifBlank { ex.name },
+            muscleGroup = ov.muscleGroup.ifBlank { ex.muscleGroup },
+            muscleHead = ov.muscleHead.ifBlank { ex.muscleHead },
+            secondaryMuscles = ov.secondaryMuscles,
+            equipment = ov.equipment.ifBlank { ex.equipment },
+            mechanic = ov.mechanic.ifBlank { ex.mechanic },
+            instructions = ov.instructions.ifBlank { ex.instructions }
+        )
+    }
+
+    suspend fun getExerciseById(id: String): ExerciseEntity? {
+        val base = exerciseDao.getById(id) ?: return null
+        val ov = exerciseDao.getOverrideById(id)
+        return applyOverride(base, ov)
+    }
 
     suspend fun startSession(day: SplitDayEntity, goal: TrainingGoal): Long {
         val existing = workoutDao.getActiveSessionOnce()
@@ -108,8 +179,13 @@ class WorkoutRepository(
         weightKg: Double,
         reps: Int,
         isWarmup: Boolean = false,
-        isAdHoc: Boolean = false
+        isAdHoc: Boolean = false,
+        setType: String = if (isWarmup) SetType.WARMUP.name else SetType.WORKING.name,
+        targetRpe: Double? = null,
+        tempo: String = "",
+        supersetGroupId: String? = null
     ) {
+        val resolvedWarmup = isWarmup || setType == SetType.WARMUP.name
         workoutDao.insertSet(
             WorkoutSetEntity(
                 sessionId = sessionId,
@@ -120,10 +196,26 @@ class WorkoutRepository(
                 setNumber = setNumber,
                 weightKg = weightKg.coerceAtLeast(0.0),
                 reps = reps.coerceAtLeast(0),
-                isHardSet = !isWarmup && reps > 0,
-                isWarmup = isWarmup,
+                isHardSet = !resolvedWarmup && reps > 0,
+                isWarmup = resolvedWarmup,
                 completedAtEpochMs = System.currentTimeMillis(),
-                isAdHoc = isAdHoc
+                isAdHoc = isAdHoc,
+                setType = setType,
+                targetRpe = targetRpe,
+                tempo = tempo.trim(),
+                supersetGroupId = supersetGroupId
+            )
+        )
+    }
+
+    suspend fun updateLoggedSet(set: WorkoutSetEntity) {
+        val resolvedWarmup = set.setType == SetType.WARMUP.name || set.isWarmup
+        workoutDao.updateSet(
+            set.copy(
+                weightKg = set.weightKg.coerceAtLeast(0.0),
+                reps = set.reps.coerceAtLeast(0),
+                isWarmup = resolvedWarmup,
+                isHardSet = !resolvedWarmup && set.reps > 0
             )
         )
     }
@@ -132,43 +224,321 @@ class WorkoutRepository(
         workoutDao.deleteSet(setId)
     }
 
-    suspend fun addExerciseToSplitDay(splitDayId: Long, exercise: ExerciseEntity) {
-        val nextOrder = splitDao.nextSortOrder(splitDayId)
-        splitDao.insertSplitExercise(
-            SplitExerciseEntity(
-                splitDayId = splitDayId,
-                exerciseId = exercise.id,
-                exerciseName = exercise.name,
-                muscleGroup = exercise.muscleGroup,
-                muscleHead = exercise.muscleHead,
-                sortOrder = nextOrder
-            )
-        )
-    }
+    // ---- SPLIT DAYS EDITABILITY ----
 
-    suspend fun removeExerciseFromSplit(splitExerciseId: Long) {
-        splitDao.deleteSplitExercise(splitExerciseId)
-    }
-
-    suspend fun addSplitDay(name: String, targetMusclesCsv: String) {
+    suspend fun addSplitDay(
+        name: String,
+        targetMusclesCsv: String,
+        isRestDay: Boolean = false,
+        notes: String = ""
+    ) {
         val existing = splitDao.getSplitDaysOnce()
         splitDao.insertDay(
             SplitDayEntity(
-                name = name.trim(),
+                name = name.trim().ifBlank { if (isRestDay) "Rest Day" else "Day ${existing.size + 1}" },
                 dayOrder = existing.size,
-                targetMusclesCsv = targetMusclesCsv.trim()
+                targetMusclesCsv = targetMusclesCsv.trim(),
+                notes = notes.trim(),
+                isRestDay = isRestDay
             )
         )
     }
 
-    suspend fun updateSplitDay(dayId: Long, name: String, targetMusclesCsv: String) {
-        val existing = splitDao.getSplitDaysOnce().firstOrNull { it.id == dayId } ?: return
+    suspend fun addRestDay() {
+        addSplitDay(
+            name = "Rest Day",
+            targetMusclesCsv = "Recovery",
+            isRestDay = true,
+            notes = "Light walking, mobility and stretching, recovery and sleep"
+        )
+    }
+
+    suspend fun updateSplitDay(
+        dayId: Long,
+        name: String,
+        targetMusclesCsv: String,
+        notes: String = "",
+        isRestDay: Boolean? = null
+    ) {
+        val existing = splitDao.getDayById(dayId) ?: return
         splitDao.updateDay(
             existing.copy(
                 name = name.trim().ifBlank { existing.name },
-                targetMusclesCsv = targetMusclesCsv.trim()
+                targetMusclesCsv = targetMusclesCsv.trim(),
+                notes = notes.trim(),
+                isRestDay = isRestDay ?: existing.isRestDay
             )
         )
+    }
+
+    suspend fun toggleSplitDayRest(dayId: Long) {
+        val existing = splitDao.getDayById(dayId) ?: return
+        splitDao.updateDay(existing.copy(isRestDay = !existing.isRestDay))
+    }
+
+    suspend fun reorderSplitDays(orderedDayIds: List<Long>) {
+        val days = splitDao.getSplitDaysOnce()
+        val byId = days.associateBy { it.id }
+        val ordered = orderedDayIds.mapNotNull { byId[it] }
+        val remaining = days.filter { it.id !in orderedDayIds.toSet() }
+        val finalOrder = (ordered + remaining).mapIndexed { idx, day ->
+            day.copy(dayOrder = idx)
+        }
+        if (finalOrder.isNotEmpty()) {
+            splitDao.updateDays(finalOrder)
+        }
+    }
+
+    suspend fun duplicateSplitDay(dayId: Long) {
+        val days = splitDao.getSplitDaysOnce()
+        val sourceDay = days.firstOrNull { it.id == dayId } ?: return
+        val newDayId = splitDao.insertDay(
+            sourceDay.copy(
+                id = 0,
+                name = "${sourceDay.name} (Copy)",
+                dayOrder = days.size
+            )
+        )
+        val sourceExercises = splitDao.getExercisesForDay(dayId).sortedBy { it.sortOrder }
+        val supersetMap = mutableMapOf<String, String>()
+        sourceExercises.forEachIndexed { idx, ex ->
+            val remappedSuperset = ex.supersetGroupId?.let { oldGroup ->
+                supersetMap.getOrPut(oldGroup) { "ss_${System.nanoTime()}_${idx}" }
+            }
+            val newExId = splitDao.insertSplitExercise(
+                ex.copy(
+                    id = 0,
+                    splitDayId = newDayId,
+                    sortOrder = idx,
+                    supersetGroupId = remappedSuperset
+                )
+            )
+            val sourceSets = splitDao.getSetsForSplitExercise(ex.id)
+            if (sourceSets.isNotEmpty()) {
+                splitDao.insertSplitSets(
+                    sourceSets.mapIndexed { sIdx, set ->
+                        set.copy(
+                            id = 0,
+                            splitExerciseId = newExId,
+                            sortOrder = sIdx,
+                            done = false,
+                            actualReps = 0
+                        )
+                    }
+                )
+            }
+        }
+    }
+
+    suspend fun deleteSplitDay(dayId: Long) {
+        splitDao.deleteDay(dayId)
+        val remaining = splitDao.getSplitDaysOnce().sortedBy { it.dayOrder }
+        if (remaining.isNotEmpty()) {
+            splitDao.updateDays(remaining.mapIndexed { idx, day -> day.copy(dayOrder = idx) })
+        }
+    }
+
+    // ---- SPLIT EXERCISES EDITABILITY ----
+
+    suspend fun addExerciseToSplitDay(
+        splitDayId: Long,
+        exercise: ExerciseEntity,
+        trainingGoal: TrainingGoal = TrainingGoal.HYPERTROPHY
+    ) {
+        val nextOrder = splitDao.nextSortOrder(splitDayId)
+        val ov = exerciseDao.getOverrideById(exercise.id)
+        val eff = applyOverride(exercise, ov)
+        val profile = splitDao.getGoalProfileByKey(trainingGoal.name)
+        val targetSets = profile?.defaultSets ?: trainingGoal.defaultSets
+        val repMin = profile?.repMin ?: trainingGoal.repMin
+        val repMax = profile?.repMax ?: trainingGoal.repMax
+        val defaultRest = when {
+            ov != null && ov.defaultRestSeconds > 0 -> ov.defaultRestSeconds
+            profile != null && profile.restSeconds > 0 -> profile.restSeconds
+            eff.mechanic.equals("Compound", ignoreCase = true) -> COMPOUND_REST_SECONDS
+            else -> ISOLATION_REST_SECONDS
+        }
+        val newExId = splitDao.insertSplitExercise(
+            SplitExerciseEntity(
+                splitDayId = splitDayId,
+                exerciseId = eff.id,
+                exerciseName = eff.name,
+                muscleGroup = eff.muscleGroup,
+                muscleHead = eff.muscleHead,
+                sortOrder = nextOrder,
+                targetSets = targetSets,
+                repMin = repMin,
+                repMax = repMax,
+                restSeconds = defaultRest,
+                secondaryMusclesCsv = eff.secondaryMuscles,
+                equipment = eff.equipment,
+                isCustom = eff.isCustom == 1
+            )
+        )
+        seedDefaultSetsForSplitExercise(newExId, targetSets, repMax)
+    }
+
+    private suspend fun seedDefaultSetsForSplitExercise(
+        splitExerciseId: Long,
+        targetSets: Int,
+        targetReps: Int
+    ) {
+        val count = targetSets.coerceIn(1, 12)
+        val reps = targetReps.coerceIn(1, 50)
+        val sets = (0 until count).map { idx ->
+            SplitSetTemplateEntity(
+                splitExerciseId = splitExerciseId,
+                sortOrder = idx,
+                setType = SetType.WORKING.name,
+                targetReps = reps,
+                targetWeightKg = 0.0
+            )
+        }
+        splitDao.insertSplitSets(sets)
+    }
+
+    suspend fun removeExerciseFromSplit(splitExerciseId: Long) {
+        val ex = splitDao.getSplitExerciseById(splitExerciseId)
+        splitDao.deleteSplitExercise(splitExerciseId)
+        if (ex?.supersetGroupId != null) {
+            cleanupSingletonSuperset(ex.splitDayId, ex.supersetGroupId)
+        }
+    }
+
+    suspend fun duplicateSplitExercise(splitExerciseId: Long) {
+        val source = splitDao.getSplitExerciseById(splitExerciseId) ?: return
+        val dayExercises = splitDao.getExercisesForDay(source.splitDayId).sortedBy { it.sortOrder }.toMutableList()
+        val insertIdx = (dayExercises.indexOfFirst { it.id == source.id } + 1).coerceIn(0, dayExercises.size)
+        val cloned = source.copy(
+            id = 0,
+            sortOrder = insertIdx,
+            supersetGroupId = null
+        )
+        val newId = splitDao.insertSplitExercise(cloned)
+        val insertedEntity = cloned.copy(id = newId)
+        dayExercises.add(insertIdx, insertedEntity)
+        splitDao.updateSplitExercises(dayExercises.mapIndexed { i, e -> e.copy(sortOrder = i) })
+
+        val sourceSets = splitDao.getSetsForSplitExercise(source.id)
+        if (sourceSets.isNotEmpty()) {
+            splitDao.insertSplitSets(
+                sourceSets.mapIndexed { idx, s ->
+                    s.copy(id = 0, splitExerciseId = newId, sortOrder = idx, done = false, actualReps = 0)
+                }
+            )
+        } else {
+            seedDefaultSetsForSplitExercise(
+                splitExerciseId = newId,
+                targetSets = source.targetSets.takeIf { it > 0 } ?: 3,
+                targetReps = source.repMax.takeIf { it > 0 } ?: 10
+            )
+        }
+    }
+
+    suspend fun replaceSplitExercise(splitExerciseId: Long, newExercise: ExerciseEntity) {
+        val existing = splitDao.getSplitExerciseById(splitExerciseId) ?: return
+        val ov = exerciseDao.getOverrideById(newExercise.id)
+        val eff = applyOverride(newExercise, ov)
+        splitDao.updateSplitExercise(
+            existing.copy(
+                exerciseId = eff.id,
+                exerciseName = eff.name,
+                muscleGroup = eff.muscleGroup,
+                muscleHead = eff.muscleHead,
+                secondaryMusclesCsv = eff.secondaryMuscles,
+                equipment = eff.equipment,
+                isCustom = eff.isCustom == 1
+            )
+        )
+    }
+
+    suspend fun moveSplitExerciseToDay(splitExerciseId: Long, targetDayId: Long) {
+        val existing = splitDao.getSplitExerciseById(splitExerciseId) ?: return
+        if (existing.splitDayId == targetDayId) return
+        val oldDayId = existing.splitDayId
+        val oldGroup = existing.supersetGroupId
+        val nextOrder = splitDao.nextSortOrder(targetDayId)
+        splitDao.updateSplitExercise(
+            existing.copy(
+                splitDayId = targetDayId,
+                sortOrder = nextOrder,
+                supersetGroupId = null
+            )
+        )
+        val oldRemaining = splitDao.getExercisesForDay(oldDayId).sortedBy { it.sortOrder }
+        if (oldRemaining.isNotEmpty()) {
+            splitDao.updateSplitExercises(oldRemaining.mapIndexed { idx, ex -> ex.copy(sortOrder = idx) })
+        }
+        if (oldGroup != null) {
+            cleanupSingletonSuperset(oldDayId, oldGroup)
+        }
+    }
+
+    suspend fun updateSplitExerciseDetails(
+        splitExerciseId: Long,
+        name: String,
+        muscleGroup: String,
+        muscleHead: String,
+        secondaryMusclesCsv: String,
+        equipment: String,
+        notes: String,
+        restSeconds: Int
+    ) {
+        val existing = splitDao.getSplitExerciseById(splitExerciseId) ?: return
+        splitDao.updateSplitExercise(
+            existing.copy(
+                exerciseName = name.trim().ifBlank { existing.exerciseName },
+                muscleGroup = muscleGroup.trim().ifBlank { existing.muscleGroup },
+                muscleHead = muscleHead.trim().ifBlank { existing.muscleHead },
+                secondaryMusclesCsv = secondaryMusclesCsv.trim(),
+                equipment = equipment.trim(),
+                notes = notes.trim(),
+                restSeconds = restSeconds.coerceIn(0, 600)
+            )
+        )
+    }
+
+    suspend fun linkSuperset(firstSplitExerciseId: Long, secondSplitExerciseId: Long) {
+        if (firstSplitExerciseId == secondSplitExerciseId) return
+        val first = splitDao.getSplitExerciseById(firstSplitExerciseId) ?: return
+        val second = splitDao.getSplitExerciseById(secondSplitExerciseId) ?: return
+        if (first.splitDayId != second.splitDayId) return
+        val groupId = first.supersetGroupId
+            ?: second.supersetGroupId
+            ?: "ss_${System.nanoTime()}"
+        val dayItems = splitDao.getExercisesForDay(first.splitDayId)
+            .sortedBy { it.sortOrder }
+            .map { item ->
+                if (item.id == first.id || item.id == second.id) {
+                    item.copy(supersetGroupId = groupId)
+                } else {
+                    item
+                }
+            }
+            .toMutableList()
+        // Move second immediately after first if they aren't already adjacent
+        val firstIdx = dayItems.indexOfFirst { it.id == first.id }
+        val secondIdx = dayItems.indexOfFirst { it.id == second.id }
+        if (firstIdx != -1 && secondIdx != -1 && kotlin.math.abs(firstIdx - secondIdx) > 1) {
+            val moved = dayItems.removeAt(secondIdx)
+            val newFirstIdx = dayItems.indexOfFirst { it.id == first.id }
+            dayItems.add((newFirstIdx + 1).coerceIn(0, dayItems.size), moved)
+        }
+        splitDao.updateSplitExercises(dayItems.mapIndexed { idx, ex -> ex.copy(sortOrder = idx) })
+    }
+
+    suspend fun unlinkSuperset(splitExerciseId: Long) {
+        val ex = splitDao.getSplitExerciseById(splitExerciseId) ?: return
+        val groupId = ex.supersetGroupId ?: return
+        splitDao.updateSplitExercise(ex.copy(supersetGroupId = null))
+        cleanupSingletonSuperset(ex.splitDayId, groupId)
+    }
+
+    private suspend fun cleanupSingletonSuperset(dayId: Long, groupId: String) {
+        val members = splitDao.getExercisesForDay(dayId).filter { it.supersetGroupId == groupId }
+        if (members.size == 1) {
+            splitDao.updateSplitExercise(members.first().copy(supersetGroupId = null))
+        }
     }
 
     suspend fun moveSplitExercise(splitDayId: Long, splitExerciseId: Long, moveUp: Boolean) {
@@ -194,18 +564,370 @@ class WorkoutRepository(
         splitDao.updateSplitExercises(finalOrder)
     }
 
-    suspend fun deleteSplitDay(dayId: Long) {
-        splitDao.deleteDay(dayId)
+    // ---- SPLIT SETS TEMPLATE EDITABILITY ----
+
+    suspend fun addSplitSet(
+        splitExerciseId: Long,
+        setType: String = SetType.WORKING.name,
+        targetReps: Int? = null,
+        targetWeightKg: Double? = null,
+        targetRpe: Double? = null,
+        tempo: String = ""
+    ) {
+        val existingSets = splitDao.getSetsForSplitExercise(splitExerciseId).sortedBy { it.sortOrder }
+        val parent = splitDao.getSplitExerciseById(splitExerciseId)
+        val fallbackReps = targetReps ?: existingSets.lastOrNull()?.targetReps ?: parent?.repMax?.takeIf { it > 0 } ?: 10
+        val fallbackWeight = targetWeightKg ?: existingSets.lastOrNull()?.targetWeightKg ?: 0.0
+        splitDao.insertSplitSet(
+            SplitSetTemplateEntity(
+                splitExerciseId = splitExerciseId,
+                sortOrder = existingSets.size,
+                setType = setType,
+                targetReps = fallbackReps.coerceIn(1, 100),
+                targetWeightKg = fallbackWeight.coerceAtLeast(0.0),
+                targetRpe = targetRpe,
+                tempo = tempo.trim()
+            )
+        )
+        syncSplitExerciseSummaryFromSets(splitExerciseId)
     }
 
-    suspend fun addRestDay() {
-        addSplitDay(
-            name = "Rest day",
-            targetMusclesCsv = "Light walking, Mobility and stretching, Recovery and proper sleep"
+    suspend fun duplicateSplitSet(setId: Long) {
+        val sets = splitDao.getAllSplitSetsOnce()
+        val source = sets.firstOrNull { it.id == setId } ?: return
+        val siblings = splitDao.getSetsForSplitExercise(source.splitExerciseId).sortedBy { it.sortOrder }.toMutableList()
+        val insertIdx = (siblings.indexOfFirst { it.id == setId } + 1).coerceIn(0, siblings.size)
+        val cloned = source.copy(
+            id = 0,
+            sortOrder = insertIdx,
+            done = false,
+            actualReps = 0
+        )
+        val newId = splitDao.insertSplitSet(cloned)
+        siblings.add(insertIdx, cloned.copy(id = newId))
+        splitDao.updateSplitSets(siblings.mapIndexed { idx, s -> s.copy(sortOrder = idx) })
+        syncSplitExerciseSummaryFromSets(source.splitExerciseId)
+    }
+
+    suspend fun updateSplitSet(set: SplitSetTemplateEntity) {
+        splitDao.updateSplitSet(
+            set.copy(
+                targetReps = set.targetReps.coerceIn(1, 100),
+                targetWeightKg = set.targetWeightKg.coerceAtLeast(0.0),
+                tempo = set.tempo.trim()
+            )
+        )
+        syncSplitExerciseSummaryFromSets(set.splitExerciseId)
+    }
+
+    suspend fun deleteSplitSet(setId: Long) {
+        val target = splitDao.getAllSplitSetsOnce().firstOrNull { it.id == setId } ?: return
+        splitDao.deleteSplitSet(setId)
+        val remaining = splitDao.getSetsForSplitExercise(target.splitExerciseId).sortedBy { it.sortOrder }
+        if (remaining.isNotEmpty()) {
+            splitDao.updateSplitSets(remaining.mapIndexed { idx, s -> s.copy(sortOrder = idx) })
+        }
+        syncSplitExerciseSummaryFromSets(target.splitExerciseId)
+    }
+
+    private suspend fun syncSplitExerciseSummaryFromSets(splitExerciseId: Long) {
+        val parent = splitDao.getSplitExerciseById(splitExerciseId) ?: return
+        val sets = splitDao.getSetsForSplitExercise(splitExerciseId)
+        if (sets.isEmpty()) return
+        val working = sets.filter { it.setType != SetType.WARMUP.name }.ifEmpty { sets }
+        val minReps = working.minOf { it.targetReps }
+        val maxReps = working.maxOf { it.targetReps }
+        splitDao.updateSplitExercise(
+            parent.copy(
+                targetSets = working.size,
+                repMin = minReps,
+                repMax = maxReps
+            )
         )
     }
 
-    suspend fun getExerciseById(id: String): ExerciseEntity? = exerciseDao.getById(id)
+    suspend fun ensureSplitSetsSeeded() {
+        val exercises = splitDao.getAllSplitExercisesOnce()
+        if (exercises.isEmpty()) return
+        val existingSetExIds = splitDao.getAllSplitSetsOnce().map { it.splitExerciseId }.toSet()
+        val missing = exercises.filter { it.id !in existingSetExIds }
+        if (missing.isEmpty()) return
+        val toInsert = mutableListOf<SplitSetTemplateEntity>()
+        missing.forEach { ex ->
+            val count = (if (ex.targetSets > 0) ex.targetSets else 3).coerceIn(1, 12)
+            val reps = ex.repMax.takeIf { it > 0 } ?: ex.repMin.takeIf { it > 0 } ?: 10
+            repeat(count) { idx ->
+                toInsert.add(
+                    SplitSetTemplateEntity(
+                        splitExerciseId = ex.id,
+                        sortOrder = idx,
+                        setType = SetType.WORKING.name,
+                        targetReps = reps,
+                        targetWeightKg = 0.0
+                    )
+                )
+            }
+        }
+        if (toInsert.isNotEmpty()) {
+            splitDao.insertSplitSets(toInsert)
+        }
+    }
+
+    // ---- EXERCISE LIBRARY: CUSTOM & BUILT-IN OVERRIDES ----
+
+    suspend fun createCustomExercise(
+        name: String,
+        muscleGroup: String,
+        muscleHead: String,
+        secondaryMuscles: String = "",
+        equipment: String = "Barbell",
+        mechanic: String = "Compound",
+        instructions: String = ""
+    ): ExerciseEntity {
+        val cleanName = name.trim().ifBlank { "Custom Exercise" }
+        val slug = cleanName.lowercase().replace(Regex("[^a-z0-9]"), "_").ifBlank { "exercise" }
+        val entity = ExerciseEntity(
+            id = "custom_${slug}_${System.currentTimeMillis()}",
+            name = cleanName,
+            muscleGroup = muscleGroup.trim().ifBlank { "Chest" },
+            muscleHead = muscleHead.trim().ifBlank { muscleGroup.trim().ifBlank { "General" } },
+            secondaryMuscles = secondaryMuscles.trim(),
+            equipment = equipment.trim().ifBlank { "Custom" },
+            level = "Intermediate",
+            mechanic = mechanic.trim().ifBlank { "Compound" },
+            instructions = instructions.trim().ifBlank {
+                "Focus on full range of motion and controlled eccentric tempo."
+            },
+            isCustom = 1
+        )
+        exerciseDao.insertAll(listOf(entity))
+        return entity
+    }
+
+    suspend fun saveExerciseOverride(
+        exerciseId: String,
+        name: String,
+        muscleGroup: String,
+        muscleHead: String,
+        secondaryMuscles: String,
+        equipment: String,
+        mechanic: String,
+        instructions: String,
+        defaultRestSeconds: Int
+    ) {
+        val base = exerciseDao.getById(exerciseId) ?: return
+        val cleanName = name.trim().ifBlank { base.name }
+        val cleanGroup = muscleGroup.trim().ifBlank { base.muscleGroup }
+        val cleanHead = muscleHead.trim().ifBlank { base.muscleHead }
+        val cleanEquipment = equipment.trim().ifBlank { base.equipment }
+        val cleanMechanic = mechanic.trim().ifBlank { base.mechanic }
+        val cleanInstructions = instructions.trim().ifBlank { base.instructions }
+
+        if (base.isCustom == 1) {
+            exerciseDao.insertAll(
+                listOf(
+                    base.copy(
+                        name = cleanName,
+                        muscleGroup = cleanGroup,
+                        muscleHead = cleanHead,
+                        secondaryMuscles = secondaryMuscles.trim(),
+                        equipment = cleanEquipment,
+                        mechanic = cleanMechanic,
+                        instructions = cleanInstructions
+                    )
+                )
+            )
+        } else {
+            exerciseDao.upsertOverride(
+                ExerciseOverrideEntity(
+                    exerciseId = exerciseId,
+                    name = cleanName,
+                    muscleGroup = cleanGroup,
+                    muscleHead = cleanHead,
+                    secondaryMuscles = secondaryMuscles.trim(),
+                    equipment = cleanEquipment,
+                    mechanic = cleanMechanic,
+                    instructions = cleanInstructions,
+                    defaultRestSeconds = defaultRestSeconds.coerceIn(0, 600),
+                    updatedAtEpochMs = System.currentTimeMillis()
+                )
+            )
+        }
+
+        // Propagate name/muscles/equipment updates to existing split exercises referencing this ID
+        val affected = splitDao.getAllSplitExercisesOnce().filter { it.exerciseId == exerciseId }
+        if (affected.isNotEmpty()) {
+            splitDao.updateSplitExercises(
+                affected.map {
+                    it.copy(
+                        exerciseName = cleanName,
+                        muscleGroup = cleanGroup,
+                        muscleHead = cleanHead,
+                        secondaryMusclesCsv = secondaryMuscles.trim(),
+                        equipment = cleanEquipment,
+                        restSeconds = if (defaultRestSeconds > 0) defaultRestSeconds else it.restSeconds
+                    )
+                }
+            )
+        }
+    }
+
+    suspend fun resetExerciseOverride(exerciseId: String) {
+        exerciseDao.deleteOverride(exerciseId)
+        val base = exerciseDao.getById(exerciseId) ?: return
+        val affected = splitDao.getAllSplitExercisesOnce().filter { it.exerciseId == exerciseId }
+        if (affected.isNotEmpty()) {
+            splitDao.updateSplitExercises(
+                affected.map {
+                    it.copy(
+                        exerciseName = base.name,
+                        muscleGroup = base.muscleGroup,
+                        muscleHead = base.muscleHead,
+                        secondaryMusclesCsv = base.secondaryMuscles,
+                        equipment = base.equipment
+                    )
+                }
+            )
+        }
+    }
+
+    suspend fun deleteCustomExercise(exerciseId: String) {
+        exerciseDao.deleteCustomExercise(exerciseId)
+    }
+
+    // ---- GOAL REP PROFILES & NON-DESTRUCTIVE PREVIEW DIFF ----
+
+    suspend fun ensureGoalProfilesSeeded() {
+        val existing = splitDao.getGoalProfilesOnce().associateBy { it.goalKey }
+        val defaults = TrainingGoal.entries.mapNotNull { goal ->
+            if (existing.containsKey(goal.name)) null
+            else {
+                val rx = TrainingTuningCalculator.prescriptionFor(goal)
+                GoalRepProfileEntity(
+                    goalKey = goal.name,
+                    label = goal.label,
+                    defaultSets = rx.sets,
+                    repMin = rx.repMin,
+                    repMax = rx.repMax,
+                    restSeconds = rx.restSeconds,
+                    notes = rx.note
+                )
+            }
+        }
+        if (defaults.isNotEmpty()) {
+            splitDao.upsertGoalProfiles(defaults)
+        }
+    }
+
+    suspend fun saveGoalProfile(profile: GoalRepProfileEntity) {
+        splitDao.upsertGoalProfile(
+            profile.copy(
+                defaultSets = profile.defaultSets.coerceIn(1, 10),
+                repMin = profile.repMin.coerceIn(1, 40),
+                repMax = profile.repMax.coerceIn(profile.repMin.coerceIn(1, 40), 50),
+                restSeconds = profile.restSeconds.coerceIn(15, 600)
+            )
+        )
+    }
+
+    suspend fun computeGoalSwitchDiff(targetGoalKey: String): Pair<GoalRepProfileEntity, List<SplitGoalDiffItem>> {
+        ensureGoalProfilesSeeded()
+        val goalEnum = runCatching { TrainingGoal.valueOf(targetGoalKey) }.getOrDefault(TrainingGoal.HYPERTROPHY)
+        val rx = TrainingTuningCalculator.prescriptionFor(goalEnum)
+        val profile = splitDao.getGoalProfileByKey(targetGoalKey) ?: GoalRepProfileEntity(
+            goalKey = goalEnum.name,
+            label = goalEnum.label,
+            defaultSets = rx.sets,
+            repMin = rx.repMin,
+            repMax = rx.repMax,
+            restSeconds = rx.restSeconds,
+            notes = rx.note
+        )
+        val days = splitDao.getSplitDaysOnce().associateBy { it.id }
+        val exercises = splitDao.getAllSplitExercisesOnce()
+        val overrides = exerciseDao.getAllOverridesOnce().associateBy { it.exerciseId }
+        val setsByEx = splitDao.getAllSplitSetsOnce().groupBy { it.splitExerciseId }
+
+        val diffItems = exercises.mapNotNull { ex ->
+            val day = days[ex.splitDayId]
+            if (day?.isRestDay == true) return@mapNotNull null
+            val exSets = setsByEx[ex.id].orEmpty()
+            val workingSets = exSets.filter { it.setType != SetType.WARMUP.name }.ifEmpty { exSets }
+            val oldSets = when {
+                workingSets.isNotEmpty() -> workingSets.size
+                ex.targetSets > 0 -> ex.targetSets
+                else -> 3
+            }
+            val oldRepMin = when {
+                workingSets.isNotEmpty() -> workingSets.minOf { it.targetReps }
+                ex.repMin > 0 -> ex.repMin
+                else -> 8
+            }
+            val oldRepMax = when {
+                workingSets.isNotEmpty() -> workingSets.maxOf { it.targetReps }
+                ex.repMax > 0 -> ex.repMax
+                else -> oldRepMin
+            }
+            val ovRest = overrides[ex.exerciseId]?.defaultRestSeconds ?: 0
+            val newRest = if (ovRest > 0) ovRest else profile.restSeconds
+            SplitGoalDiffItem(
+                splitExerciseId = ex.id,
+                dayName = day?.name ?: "Workout Day",
+                exerciseName = ex.exerciseName,
+                oldSets = oldSets,
+                oldRepMin = oldRepMin,
+                oldRepMax = oldRepMax,
+                oldRestSeconds = ex.restSeconds.takeIf { it > 0 } ?: 90,
+                newSets = profile.defaultSets,
+                newRepMin = profile.repMin,
+                newRepMax = profile.repMax,
+                newRestSeconds = newRest
+            )
+        }
+        return profile to diffItems
+    }
+
+    suspend fun applyGoalProfileToSplit(targetGoalKey: String) {
+        val (profile, diffs) = computeGoalSwitchDiff(targetGoalKey)
+        val diffByExId = diffs.associateBy { it.splitExerciseId }
+        val allEx = splitDao.getAllSplitExercisesOnce()
+        val updatedEx = mutableListOf<SplitExerciseEntity>()
+        allEx.forEach { ex ->
+            val diff = diffByExId[ex.id] ?: return@forEach
+            updatedEx.add(
+                ex.copy(
+                    targetSets = diff.newSets,
+                    repMin = diff.newRepMin,
+                    repMax = diff.newRepMax,
+                    restSeconds = diff.newRestSeconds
+                )
+            )
+            // Update working split_sets while preserving existing weights/warmups cleanly
+            val currentSets = splitDao.getSetsForSplitExercise(ex.id).sortedBy { it.sortOrder }
+            val warmups = currentSets.filter { it.setType == SetType.WARMUP.name }
+            val working = currentSets.filter { it.setType != SetType.WARMUP.name }
+            val newWorking = (0 until diff.newSets).map { idx ->
+                val prev = working.getOrNull(idx) ?: working.lastOrNull()
+                SplitSetTemplateEntity(
+                    id = 0,
+                    splitExerciseId = ex.id,
+                    sortOrder = warmups.size + idx,
+                    setType = prev?.setType?.takeIf { it != SetType.WARMUP.name } ?: SetType.WORKING.name,
+                    targetReps = profile.repMax,
+                    targetWeightKg = prev?.targetWeightKg ?: 0.0,
+                    targetRpe = prev?.targetRpe,
+                    tempo = prev?.tempo ?: ""
+                )
+            }
+            splitDao.deleteSetsForSplitExercise(ex.id)
+            splitDao.insertSplitSets(
+                (warmups.mapIndexed { idx, w -> w.copy(id = 0, sortOrder = idx) } + newWorking)
+            )
+        }
+        if (updatedEx.isNotEmpty()) {
+            splitDao.updateSplitExercises(updatedEx)
+        }
+    }
 
     /**
      * Parses a user-pasted split block such as:
@@ -238,17 +960,13 @@ class WorkoutRepository(
             val resolvedExercises = exTokens.mapIndexed { idx, rawEx ->
                 val repMatch = repPattern.find(rawEx)
                 val cleanName = if (repMatch != null) rawEx.removeRange(repMatch.range).trim() else rawEx
-                val parsedSets = repMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
-                val parsedMin = repMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
+                val parsedSets = repMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 3
+                val parsedMin = repMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 8
                 val parsedMax = repMatch?.groupValues?.getOrNull(3)?.toIntOrNull() ?: parsedMin
 
                 val resolved = resolveExerciseByNameOrCustom(cleanName)
                 val isCompound = resolved.mechanic.equals("Compound", ignoreCase = true)
-                val restSec = if (parsedSets > 0) {
-                    if (isCompound) COMPOUND_REST_SECONDS else ISOLATION_REST_SECONDS
-                } else {
-                    0
-                }
+                val restSec = if (isCompound) COMPOUND_REST_SECONDS else ISOLATION_REST_SECONDS
                 SplitExerciseEntity(
                     splitDayId = 0,
                     exerciseId = resolved.id,
@@ -259,12 +977,15 @@ class WorkoutRepository(
                     targetSets = parsedSets,
                     repMin = parsedMin,
                     repMax = parsedMax,
-                    restSeconds = restSec
+                    restSeconds = restSec,
+                    secondaryMusclesCsv = resolved.secondaryMuscles,
+                    equipment = resolved.equipment,
+                    isCustom = resolved.isCustom == 1
                 )
             }
 
             val muscles = if (isRestLine) {
-                rhs.ifBlank { "Light walking, Mobility and stretching, Recovery and proper sleep" }
+                "Recovery"
             } else {
                 resolvedExercises.map { it.muscleGroup }.distinct().joinToString(", ").ifBlank { "Custom" }
             }
@@ -272,7 +993,9 @@ class WorkoutRepository(
                 SplitDayEntity(
                     name = dayName,
                     dayOrder = dayIndex,
-                    targetMusclesCsv = muscles
+                    targetMusclesCsv = muscles,
+                    notes = if (isRestLine) rhs else "",
+                    isRestDay = isRestLine
                 ) to resolvedExercises
             )
         }
@@ -290,11 +1013,13 @@ class WorkoutRepository(
         }
         val match = exerciseDao.findFirstByName(lookupQuery)
         if (match != null) {
+            val ov = exerciseDao.getOverrideById(match.id)
+            val effective = applyOverride(match, ov)
             val isChestSupported = exName.contains("chest-supported", ignoreCase = true)
             return if (isChestSupported) {
-                match.copy(muscleGroup = "Back", muscleHead = "Mid-back")
+                effective.copy(muscleGroup = "Back", muscleHead = "Mid-back")
             } else {
-                match
+                effective
             }
         }
         val (inferredGroup, inferredHead, inferredMechanic) = inferMuscleAndMechanic(exName)
@@ -340,12 +1065,15 @@ class WorkoutRepository(
 
     /**
      * Repairs mislabeled Chest-Supported Row muscle tags and auto-upgrades untouched
-     * legacy starter splits to the canonical 6-Day Double Muscle Split.
+     * legacy starter splits (with Repeat or old Push/Pull/Legs phrasing).
      */
     suspend fun repairSplitAndExerciseTags() {
         exerciseDao.repairChestSupportedRowTags()
         splitDao.repairChestSupportedRowTags()
         workoutDao.repairChestSupportedRowTags()
+
+        ensureGoalProfilesSeeded()
+        ensureSplitSetsSeeded()
 
         val days = splitDao.getSplitDaysOnce()
         if (days.isEmpty()) {
@@ -353,15 +1081,8 @@ class WorkoutRepository(
             return
         }
         val hasSessions = workoutDao.countAllSessions() > 0
-        val looksLikePreviousFourDayStarter =
-            days.size == 4 &&
-                days[0].name == "Chest + Triceps" &&
-                days[1].name == "Back + Biceps" &&
-                days[2].name == "Legs" &&
-                days[3].name == "Shoulders"
         val looksLikeUntouchedOldStarter = !hasSessions && (
             days.any { it.name.contains("(Repeat)", ignoreCase = true) } ||
-                looksLikePreviousFourDayStarter ||
                 (days.size == 3 &&
                     days[0].name.startsWith("Push (", ignoreCase = true) &&
                     days[1].name.startsWith("Pull (", ignoreCase = true) &&
@@ -383,11 +1104,20 @@ class WorkoutRepository(
     suspend fun applySplitPreset(preset: SplitPreset) {
         when (preset) {
             SplitPreset.DOUBLE_MUSCLE -> applyDoubleMusclePreset()
+            SplitPreset.FOUR_DAY -> {
+                val text = """
+                    Chest + Triceps: Flat Bench Press (3x8-10), Incline Dumbbell Press (3x10-12), Pec Deck (3x12-15), Triceps Rope Pushdown (3x10-12), Overhead Cable Triceps Extension (3x12)
+                    Back + Biceps: Lat Pulldown (3x10-12), Seated Cable Row (3x10-12), Chest-Supported Row (3x10), Barbell Bicep Curl (3x10-12), Hammer Curl (3x12)
+                    Legs: Barbell Squats (3x8-10), Leg Press (3x10-12), Romanian Deadlift (3x10), Leg Curls (3x12), Standing Calf Raises (3x15)
+                    Shoulders: Shoulder Press (3x8-10), Dumbbell Lateral Raises (3x12-15), Reverse Pec Deck (3x12-15), Cable Crunches (3x15), Hanging Knee Raises (3x12)
+                """.trimIndent()
+                importSplitFromText(text)
+            }
             SplitPreset.PPL -> {
                 val text = """
-                    Push (Chest / Delts / Triceps): Barbell Bench Press, Incline Dumbbell Press, Dumbbell Lateral Raise, Overhead Cable Triceps Extension
-                    Pull (Back / Rear Delts / Biceps): Pull-Up, Chest-Supported Row, Rope Face Pull, Incline Dumbbell Curl
-                    Legs (Quads / Hamstrings / Calves): Barbell Back Squat, Romanian Deadlift, Leg Extension Machine, Standing Calf Raise
+                    Push (Chest / Delts / Triceps): Barbell Bench Press (3x8-10), Incline Dumbbell Press (3x10-12), Dumbbell Lateral Raise (3x12-15), Overhead Cable Triceps Extension (3x12)
+                    Pull (Back / Rear Delts / Biceps): Pull-Up (3x6-10), Chest-Supported Row (3x10), Rope Face Pull (3x12-15), Incline Dumbbell Curl (3x10-12)
+                    Legs (Quads / Hamstrings / Calves): Barbell Back Squat (3x8-10), Romanian Deadlift (3x10), Leg Extension Machine (3x12-15), Standing Calf Raise (3x15)
                 """.trimIndent()
                 importSplitFromText(text)
             }
@@ -408,13 +1138,17 @@ class WorkoutRepository(
                     targetSets = exSpec.sets,
                     repMin = exSpec.repMin,
                     repMax = exSpec.repMax,
-                    restSeconds = exSpec.restSeconds
+                    restSeconds = exSpec.restSeconds,
+                    secondaryMusclesCsv = exSpec.secondaryMuscles,
+                    equipment = exSpec.equipment
                 )
             }
             SplitDayEntity(
                 name = daySpec.dayTitle,
                 dayOrder = dayIndex,
-                targetMusclesCsv = daySpec.targetMusclesCsv
+                targetMusclesCsv = daySpec.targetMusclesCsv,
+                notes = daySpec.notes,
+                isRestDay = daySpec.isRestDay
             ) to resolvedExercises
         }
         splitDao.replaceEntireSplit(daysWithExercises)
@@ -450,9 +1184,6 @@ class WorkoutRepository(
         exerciseDao.insertAll(SPORT_EXERCISES)
         exerciseDao.repairChestSupportedRowTags()
     }
-
-    fun observeAllExercises(): Flow<List<ExerciseEntity>> =
-        exerciseDao.observeFiltered(muscleGroup = "", muscleHead = "", query = "")
 
     fun recommendedForSport(
         sport: SportDiscipline,
@@ -503,7 +1234,9 @@ class WorkoutRepository(
         private data class DoubleMuscleDaySpec(
             val dayTitle: String,
             val targetMusclesCsv: String,
-            val exercises: List<DoubleMuscleExerciseSpec>
+            val exercises: List<DoubleMuscleExerciseSpec>,
+            val isRestDay: Boolean = false,
+            val notes: String = ""
         )
 
         private val DOUBLE_MUSCLE_SCHEDULE = listOf(
@@ -845,8 +1578,10 @@ class WorkoutRepository(
             ),
             DoubleMuscleDaySpec(
                 dayTitle = "Sunday: Rest",
-                targetMusclesCsv = "Light walking, Mobility and stretching, Recovery and proper sleep",
-                exercises = emptyList()
+                targetMusclesCsv = "Recovery",
+                exercises = emptyList(),
+                isRestDay = true,
+                notes = "Light walking, mobility and stretching, recovery and proper sleep"
             )
         )
 

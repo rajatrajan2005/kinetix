@@ -17,6 +17,7 @@ import com.example.domain.model.NutritionGoal
 import com.example.domain.model.Sex
 import com.example.domain.model.SportDiscipline
 import com.example.domain.model.TrainingGoal
+import com.example.domain.model.WeightUnit
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
@@ -69,7 +70,13 @@ class SettingsViewModel(
         trackCycle: Boolean? = null,
         cycleLengthDays: Int? = null,
         periodLengthDays: Int? = null,
-        sportType: SportDiscipline? = null
+        sportType: SportDiscipline? = null,
+        weightUnit: WeightUnit? = null,
+        defaultRestSeconds: Int? = null,
+        hapticsEnabled: Boolean? = null,
+        reduceMotionEnabled: Boolean? = null,
+        customKcalTarget: Int? = null,
+        customProteinTargetG: Int? = null
     ) {
         viewModelScope.launch {
             val cur = userProfileRepository.getProfileOnce()
@@ -113,7 +120,13 @@ class SettingsViewModel(
                 trackCycle = resolvedTrackCycle,
                 cycleLengthDays = cycleLengthDays?.coerceIn(20, 45) ?: cur.cycleLengthDays,
                 periodLengthDays = periodLengthDays?.coerceIn(2, 10) ?: cur.periodLengthDays,
-                sportType = sportType?.name ?: cur.sportType
+                sportType = sportType?.name ?: cur.sportType,
+                weightUnit = weightUnit?.name ?: cur.weightUnit,
+                defaultRestSeconds = defaultRestSeconds?.coerceIn(15, 600) ?: cur.defaultRestSeconds,
+                hapticsEnabled = hapticsEnabled?.let { if (it) 1 else 0 } ?: cur.hapticsEnabled,
+                reduceMotionEnabled = reduceMotionEnabled?.let { if (it) 1 else 0 } ?: cur.reduceMotionEnabled,
+                customKcalTarget = customKcalTarget?.coerceAtLeast(0) ?: cur.customKcalTarget,
+                customProteinTargetG = customProteinTargetG?.coerceAtLeast(0) ?: cur.customProteinTargetG
             )
             userProfileRepository.saveProfile(updated)
             waterRepository.rescheduleFromCurrentState()

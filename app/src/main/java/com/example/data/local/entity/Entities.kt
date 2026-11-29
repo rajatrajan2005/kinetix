@@ -27,6 +27,42 @@ data class ExerciseEntity(
     val isCustom: Int = 0
 )
 
+/**
+ * Non-destructive overrides for built-in exercises so users can customize any built-in
+ * exercise's name, muscles, equipment, instructions, or default rest time without
+ * mutating the canonical prepopulated catalog.
+ */
+@Immutable
+@Entity(tableName = "exercise_overrides")
+data class ExerciseOverrideEntity(
+    @PrimaryKey val exerciseId: String,
+    val name: String,
+    val muscleGroup: String,
+    val muscleHead: String,
+    val secondaryMuscles: String,
+    val equipment: String,
+    val mechanic: String,
+    val instructions: String,
+    val defaultRestSeconds: Int = 0,
+    val updatedAtEpochMs: Long = 0L
+)
+
+/**
+ * Editable Goal Rep Range Profiles persisted in Room (Strength, Hypertrophy, Body Recomp,
+ * Fat Loss, Endurance, Custom).
+ */
+@Immutable
+@Entity(tableName = "goal_rep_profiles")
+data class GoalRepProfileEntity(
+    @PrimaryKey val goalKey: String,
+    val label: String,
+    val defaultSets: Int,
+    val repMin: Int,
+    val repMax: Int,
+    val restSeconds: Int,
+    val notes: String = ""
+)
+
 @Immutable
 @Entity(tableName = "user_profile")
 data class UserProfileEntity(
@@ -51,7 +87,13 @@ data class UserProfileEntity(
     val cycleLengthDays: Int = 28,
     val periodLengthDays: Int = 5,
     val sportType: String = "NONE",
-    val hasCompletedOnboarding: Int = 0
+    val hasCompletedOnboarding: Int = 0,
+    val weightUnit: String = "KG",
+    val defaultRestSeconds: Int = 90,
+    val hapticsEnabled: Int = 1,
+    val reduceMotionEnabled: Int = 0,
+    val customKcalTarget: Int = 0,
+    val customProteinTargetG: Int = 0
 )
 
 @Immutable
@@ -60,7 +102,9 @@ data class SplitDayEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
     val dayOrder: Int,
-    val targetMusclesCsv: String
+    val targetMusclesCsv: String,
+    val notes: String = "",
+    val isRestDay: Boolean = false
 )
 
 @Immutable
@@ -87,7 +131,39 @@ data class SplitExerciseEntity(
     val targetSets: Int = 0,
     val repMin: Int = 0,
     val repMax: Int = 0,
-    val restSeconds: Int = 0
+    val restSeconds: Int = 0,
+    val secondaryMusclesCsv: String = "",
+    val equipment: String = "",
+    val notes: String = "",
+    val supersetGroupId: String? = null,
+    val isCustom: Boolean = false
+)
+
+@Immutable
+@Entity(
+    tableName = "split_sets",
+    foreignKeys = [
+        ForeignKey(
+            entity = SplitExerciseEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["splitExerciseId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["splitExerciseId"])]
+)
+data class SplitSetTemplateEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val splitExerciseId: Long,
+    val sortOrder: Int,
+    val setType: String = "WORKING",
+    val targetReps: Int = 10,
+    val targetWeightKg: Double = 0.0,
+    val targetRpe: Double? = null,
+    val tempo: String = "",
+    val done: Boolean = false,
+    val actualReps: Int = 0,
+    val actualWeightKg: Double = 0.0
 )
 
 @Immutable
@@ -135,7 +211,11 @@ data class WorkoutSetEntity(
     val isHardSet: Boolean = true,
     val isWarmup: Boolean = false,
     val completedAtEpochMs: Long,
-    val isAdHoc: Boolean = false
+    val isAdHoc: Boolean = false,
+    val setType: String = "WORKING",
+    val targetRpe: Double? = null,
+    val tempo: String = "",
+    val supersetGroupId: String? = null
 )
 
 @Immutable

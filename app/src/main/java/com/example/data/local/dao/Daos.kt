@@ -8,11 +8,14 @@ import androidx.room.Transaction
 import androidx.room.Update
 import com.example.data.local.entity.CycleLogEntity
 import com.example.data.local.entity.ExerciseEntity
+import com.example.data.local.entity.ExerciseOverrideEntity
 import com.example.data.local.entity.FoodItemCacheEntity
 import com.example.data.local.entity.FoodLogEntity
+import com.example.data.local.entity.GoalRepProfileEntity
 import com.example.data.local.entity.ProgressPhotoEntity
 import com.example.data.local.entity.SplitDayEntity
 import com.example.data.local.entity.SplitExerciseEntity
+import com.example.data.local.entity.SplitSetTemplateEntity
 import com.example.data.local.entity.StepRecordEntity
 import com.example.data.local.entity.UserProfileEntity
 import com.example.data.local.entity.WaterLogEntity
@@ -56,8 +59,27 @@ interface ExerciseDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(exercises: List<ExerciseEntity>)
 
+    @Query("DELETE FROM exercises WHERE id = :id AND isCustom = 1")
+    suspend fun deleteCustomExercise(id: String)
+
     @Query("UPDATE exercises SET muscleGroup = 'Back', muscleHead = 'Mid-back' WHERE LOWER(name) LIKE '%chest-supported%'")
     suspend fun repairChestSupportedRowTags()
+
+    // Non-destructive built-in exercise overrides
+    @Query("SELECT * FROM exercise_overrides")
+    fun observeAllOverrides(): Flow<List<ExerciseOverrideEntity>>
+
+    @Query("SELECT * FROM exercise_overrides")
+    suspend fun getAllOverridesOnce(): List<ExerciseOverrideEntity>
+
+    @Query("SELECT * FROM exercise_overrides WHERE exerciseId = :exerciseId LIMIT 1")
+    suspend fun getOverrideById(exerciseId: String): ExerciseOverrideEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertOverride(override: ExerciseOverrideEntity)
+
+    @Query("DELETE FROM exercise_overrides WHERE exerciseId = :exerciseId")
+    suspend fun deleteOverride(exerciseId: String)
 }
 
 @Dao
@@ -80,17 +102,32 @@ interface SplitDao {
     @Query("SELECT * FROM split_days ORDER BY dayOrder ASC")
     suspend fun getSplitDaysOnce(): List<SplitDayEntity>
 
+    @Query("SELECT * FROM split_days WHERE id = :dayId LIMIT 1")
+    suspend fun getDayById(dayId: Long): SplitDayEntity?
+
     @Query("SELECT * FROM split_exercises ORDER BY splitDayId ASC, sortOrder ASC")
     fun observeAllSplitExercises(): Flow<List<SplitExerciseEntity>>
 
+    @Query("SELECT * FROM split_exercises ORDER BY splitDayId ASC, sortOrder ASC")
+    suspend fun getAllSplitExercisesOnce(): List<SplitExerciseEntity>
+
     @Query("SELECT * FROM split_exercises WHERE splitDayId = :dayId ORDER BY sortOrder ASC")
     suspend fun getExercisesForDay(dayId: Long): List<SplitExerciseEntity>
+
+    @Query("SELECT * FROM split_exercises WHERE id = :id LIMIT 1")
+    suspend fun getSplitExerciseById(id: Long): SplitExerciseEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertDay(day: SplitDayEntity): Long
 
     @Update
     suspend fun updateDay(day: SplitDayEntity)
+
+    @Update
+    suspend fun updateDays(days: List<SplitDayEntity>)
+
+    @Update
+    suspend fun updateSplitExercise(exercise: SplitExerciseEntity)
 
     @Update
     suspend fun updateSplitExercises(exercises: List<SplitExerciseEntity>)
@@ -105,7 +142,7 @@ interface SplitDao {
     suspend fun insertSplitExercise(exercise: SplitExerciseEntity): Long
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertSplitExercises(exercises: List<SplitExerciseEntity>)
+    suspend fun insertSplitExercises(exercises: List<SplitExerciseEntity>): List<Long>
 
     @Query("DELETE FROM split_exercises WHERE id = :id")
     suspend fun deleteSplitExercise(id: Long)
@@ -116,15 +153,74 @@ interface SplitDao {
     @Query("UPDATE split_exercises SET muscleGroup = 'Back', muscleHead = 'Mid-back' WHERE LOWER(exerciseName) LIKE '%chest-supported%'")
     suspend fun repairChestSupportedRowTags()
 
+    // Normalized Split Set Templates
+    @Query("SELECT * FROM split_sets ORDER BY splitExerciseId ASC, sortOrder ASC")
+    fun observeAllSplitSets(): Flow<List<SplitSetTemplateEntity>>
+
+    @Query("SELECT * FROM split_sets ORDER BY splitExerciseId ASC, sortOrder ASC")
+    suspend fun getAllSplitSetsOnce(): List<SplitSetTemplateEntity>
+
+    @Query("SELECT * FROM split_sets WHERE splitExerciseId = :splitExerciseId ORDER BY sortOrder ASC")
+    suspend fun getSetsForSplitExercise(splitExerciseId: Long): List<SplitSetTemplateEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSplitSet(set: SplitSetTemplateEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSplitSets(sets: List<SplitSetTemplateEntity>)
+
+    @Update
+    suspend fun updateSplitSet(set: SplitSetTemplateEntity)
+
+    @Update
+    suspend fun updateSplitSets(sets: List<SplitSetTemplateEntity>)
+
+    @Query("DELETE FROM split_sets WHERE id = :setId")
+    suspend fun deleteSplitSet(setId: Long)
+
+    @Query("DELETE FROM split_sets WHERE splitExerciseId = :splitExerciseId")
+    suspend fun deleteSetsForSplitExercise(splitExerciseId: Long)
+
+    // Editable Goal Rep Profiles
+    @Query("SELECT * FROM goal_rep_profiles")
+    fun observeGoalProfiles(): Flow<List<GoalRepProfileEntity>>
+
+    @Query("SELECT * FROM goal_rep_profiles")
+    suspend fun getGoalProfilesOnce(): List<GoalRepProfileEntity>
+
+    @Query("SELECT * FROM goal_rep_profiles WHERE goalKey = :goalKey LIMIT 1")
+    suspend fun getGoalProfileByKey(goalKey: String): GoalRepProfileEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGoalProfiles(profiles: List<GoalRepProfileEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGoalProfile(profile: GoalRepProfileEntity)
+
     @Transaction
     suspend fun replaceEntireSplit(daysWithExercises: List<Pair<SplitDayEntity, List<SplitExerciseEntity>>>) {
         clearAllDays()
         daysWithExercises.forEach { (day, exercises) ->
             val newDayId = insertDay(day.copy(id = 0))
-            val mapped = exercises.mapIndexed { idx, ex ->
-                ex.copy(id = 0, splitDayId = newDayId, sortOrder = idx)
+            exercises.forEachIndexed { idx, ex ->
+                val newExId = insertSplitExercise(ex.copy(id = 0, splitDayId = newDayId, sortOrder = idx))
+                val setCount = (if (ex.targetSets > 0) ex.targetSets else 3).coerceIn(1, 12)
+                val targetReps = when {
+                    ex.repMax > 0 -> ex.repMax
+                    ex.repMin > 0 -> ex.repMin
+                    else -> 10
+                }
+                val initialSets = (0 until setCount).map { sIdx ->
+                    SplitSetTemplateEntity(
+                        splitExerciseId = newExId,
+                        sortOrder = sIdx,
+                        setType = "WORKING",
+                        targetReps = targetReps,
+                        targetWeightKg = 0.0
+                    )
+                }
+                if (initialSets.isNotEmpty()) insertSplitSets(initialSets)
             }
-            if (mapped.isNotEmpty()) insertSplitExercises(mapped)
         }
     }
 }
@@ -187,6 +283,9 @@ interface WorkoutDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSet(set: WorkoutSetEntity): Long
+
+    @Update
+    suspend fun updateSet(set: WorkoutSetEntity)
 
     @Query("DELETE FROM workout_sets WHERE id = :setId")
     suspend fun deleteSet(setId: Long)

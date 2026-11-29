@@ -18,12 +18,16 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -31,22 +35,22 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -55,8 +59,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -66,17 +73,19 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asComposeRenderEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -85,13 +94,18 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.KinetixTokens
+import com.example.ui.theme.LocalHapticsEnabled
+import com.example.ui.theme.performKinetixHaptic
 import com.example.ui.theme.rememberReduceAnimations
+import com.example.ui.theme.rememberReduceTransparency
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
 
 /**
@@ -115,34 +129,87 @@ fun Modifier.applePressScale(
     }
 }
 
+enum class GlassVariant {
+    Neutral,
+    AccentTinted
+}
+
 /**
- * Optional GPU RenderEffect blur strictly for floating bottom nav & sheet headers on API 31+.
+ * Apple Liquid Glass floating surface:
+ * Strictly reserved for floating chrome (tab bar, sticky headers, bottom sheets,
+ * active-workout control bar, floating mini-player) — maximum 3 active glass layers on screen.
+ * Automatically degrades to solid #1C1C1E @ 92% when Reduce Transparency, Reduce Motion,
+ * or Android Battery Saver is active.
  */
-fun Modifier.appleChromeBlur(radiusDp: Dp = 20.dp): Modifier = composed {
-    val density = LocalDensity.current
-    val radiusPx = with(density) { radiusDp.toPx() }
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        this.graphicsLayer {
-            renderEffect = android.graphics.RenderEffect.createBlurEffect(
-                radiusPx,
-                radiusPx,
-                android.graphics.Shader.TileMode.CLAMP
-            ).asComposeRenderEffect()
-        }
+@Composable
+fun GlassSurface(
+    modifier: Modifier = Modifier,
+    shape: Shape = KinetixTokens.Radius.GlassFloatingShape,
+    variant: GlassVariant = GlassVariant.Neutral,
+    shadowElevation: Dp = 8.dp,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val reduceTransparency = rememberReduceTransparency()
+    val containerColor = if (reduceTransparency) {
+        KinetixTokens.Colors.GlassFallback
     } else {
-        this
+        KinetixTokens.Colors.GlassTintBase
+    }
+    val sheenColor = when {
+        reduceTransparency -> Color.Transparent
+        variant == GlassVariant.AccentTinted -> KinetixTokens.Colors.GlassFillAccent
+        else -> KinetixTokens.Colors.GlassFill
+    }
+    val borderColor = if (reduceTransparency) {
+        KinetixTokens.Colors.Separator
+    } else {
+        KinetixTokens.Colors.GlassBorder
+    }
+
+    Surface(
+        modifier = modifier,
+        shape = shape,
+        color = containerColor,
+        shadowElevation = if (reduceTransparency) 0.dp else shadowElevation,
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        Box(
+            modifier = Modifier
+                .background(sheenColor)
+                .drawWithContent {
+                    drawContent()
+                    if (!reduceTransparency) {
+                        val hPad = size.width * 0.08f
+                        drawLine(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    KinetixTokens.Colors.GlassSpecular,
+                                    Color.Transparent
+                                ),
+                                startX = hPad,
+                                endX = size.width - hPad
+                            ),
+                            start = Offset(hPad, 1.dp.toPx()),
+                            end = Offset(size.width - hPad, 1.dp.toPx()),
+                            strokeWidth = 1.dp.toPx()
+                        )
+                    }
+                },
+            content = content
+        )
     }
 }
 
 /**
- * Apple Fitness-inspired elevated card:
- * #1C1C1E surface, continuous-feel 22dp corners, 0.5dp @ 8% white hairline, zero glow or gradient blobs.
+ * Apple Fitness-inspired flat elevated card:
+ * #1C1C1E surface, 18dp corners, 1dp #38383A separator hairline, zero glow or gradient blobs.
  */
 @Composable
 fun Card(
     modifier: Modifier = Modifier,
-    containerColor: Color = KinetixTokens.Colors.CardSurface,
-    borderColor: Color = KinetixTokens.Colors.Hairline,
+    containerColor: Color = KinetixTokens.Colors.Surface,
+    borderColor: Color = KinetixTokens.Colors.Separator,
     contentPadding: Dp = KinetixTokens.Spacing.CardPadding,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
@@ -166,72 +233,12 @@ fun Card(
             ),
         shape = KinetixTokens.Radius.CardShape,
         color = containerColor,
-        border = BorderStroke(0.5.dp, borderColor)
+        border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, borderColor)
     ) {
         Column(
             modifier = Modifier.padding(contentPadding),
             content = content
         )
-    }
-}
-
-/**
- * Apple Fitness single circular RingProgress with spring load animation.
- */
-@Composable
-fun RingProgress(
-    progress: Float,
-    color: Color,
-    modifier: Modifier = Modifier,
-    size: Dp = 64.dp,
-    strokeWidth: Dp = 8.dp,
-    trackColor: Color = color.copy(alpha = 0.18f),
-    startAngle: Float = -90f,
-    maxSweep: Float = 360f,
-    centerContent: @Composable (() -> Unit)? = null
-) {
-    val reduceMotion = rememberReduceAnimations()
-    var hasLoaded by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { hasLoaded = true }
-    val targetProgress = if (hasLoaded || reduceMotion) progress.coerceIn(0f, 1.2f) else 0f
-    val animProgress by animateFloatAsState(
-        targetValue = targetProgress,
-        animationSpec = KinetixTokens.Motion.ringSpring(reduceMotion),
-        label = "ringProgress"
-    )
-
-    Box(
-        modifier = modifier.size(size),
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokePx = strokeWidth.toPx()
-            val inset = strokePx / 2f
-            val arcSize = Size(this.size.width - strokePx, this.size.height - strokePx)
-            drawArc(
-                color = trackColor,
-                startAngle = startAngle,
-                sweepAngle = maxSweep,
-                useCenter = false,
-                topLeft = Offset(inset, inset),
-                size = arcSize,
-                style = Stroke(width = strokePx, cap = StrokeCap.Round)
-            )
-            val clamped = animProgress.coerceIn(0f, 1f)
-            val sweep = clamped * maxSweep
-            if (sweep > 0.5f) {
-                drawArc(
-                    color = color,
-                    startAngle = startAngle,
-                    sweepAngle = sweep,
-                    useCenter = false,
-                    topLeft = Offset(inset, inset),
-                    size = arcSize,
-                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
-                )
-            }
-        }
-        centerContent?.invoke()
     }
 }
 
@@ -249,14 +256,15 @@ fun <T> SegmentedControl(
 ) {
     if (options.isEmpty()) return
     val view = LocalView.current
+    val hapticsEnabled = LocalHapticsEnabled.current
     val reduceMotion = rememberReduceAnimations()
     val selectedIndex = options.indexOf(selected).coerceAtLeast(0)
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = KinetixTokens.Colors.NestedSurface,
-        border = BorderStroke(0.5.dp, KinetixTokens.Colors.Hairline)
+        shape = RoundedCornerShape(16.dp),
+        color = KinetixTokens.Colors.Surface2,
+        border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator)
     ) {
         BoxWithConstraints(
             modifier = Modifier
@@ -276,9 +284,9 @@ fun <T> SegmentedControl(
                 modifier = Modifier
                     .width(segWidth)
                     .height(38.dp)
-                    .offset { IntOffset(thumbOffsetPx.roundToInt(), 0) }
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(Color(0xFF3A3A3C))
+                    .graphicsLayer { translationX = thumbOffsetPx }
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(KinetixTokens.Colors.Surface3)
             )
 
             Row(modifier = Modifier.fillMaxWidth()) {
@@ -288,13 +296,16 @@ fun <T> SegmentedControl(
                         modifier = Modifier
                             .weight(1f)
                             .height(38.dp)
-                            .clip(RoundedCornerShape(11.dp))
+                            .clip(RoundedCornerShape(13.dp))
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
                             ) {
                                 if (!isSelected) {
-                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    view.performKinetixHaptic(
+                                        hapticsEnabled,
+                                        HapticFeedbackConstants.CLOCK_TICK
+                                    )
                                     onSelect(option)
                                 }
                             }
@@ -319,7 +330,7 @@ fun <T> SegmentedControl(
 }
 
 /**
- * iOS Settings-style inset grouped container card with hairline row dividers.
+ * iOS Settings-style inset grouped container card with 1dp #38383A dividers.
  */
 @Composable
 fun AppleGroupedSection(
@@ -331,7 +342,7 @@ fun AppleGroupedSection(
     Column(modifier = modifier.fillMaxWidth()) {
         if (!header.isNullOrBlank()) {
             Text(
-                text = header,
+                text = header.uppercase(),
                 style = MaterialTheme.typography.labelMedium,
                 color = KinetixTokens.Colors.TextSecondary,
                 modifier = Modifier.padding(start = 12.dp, bottom = 6.dp)
@@ -340,8 +351,8 @@ fun AppleGroupedSection(
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = KinetixTokens.Radius.CardShape,
-            color = KinetixTokens.Colors.CardSurface,
-            border = BorderStroke(0.5.dp, KinetixTokens.Colors.Hairline)
+            color = KinetixTokens.Colors.Surface,
+            border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator)
         ) {
             Column(modifier = Modifier.fillMaxWidth(), content = content)
         }
@@ -360,8 +371,8 @@ fun AppleGroupedSection(
 fun AppleRowDivider() {
     HorizontalDivider(
         modifier = Modifier.padding(start = 16.dp),
-        thickness = 0.5.dp,
-        color = KinetixTokens.Colors.Hairline
+        thickness = KinetixTokens.Spacing.SeparatorWidth,
+        color = KinetixTokens.Colors.Separator
     )
 }
 
@@ -375,12 +386,12 @@ fun ListRow(
     subtitle: String? = null,
     leadingIcon: ImageVector? = null,
     leadingTint: Color = KinetixTokens.Colors.TextPrimary,
-    leadingBg: Color = KinetixTokens.Colors.NestedSurface,
+    leadingBg: Color = KinetixTokens.Colors.Surface2,
     trailingText: String? = null,
     trailingColor: Color = KinetixTokens.Colors.TextSecondary,
     showChevron: Boolean = false,
     selectedCheckmark: Boolean? = null,
-    checkmarkTint: Color = KinetixTokens.Colors.Workout,
+    checkmarkTint: Color = KinetixTokens.Colors.Accent,
     onClick: (() -> Unit)? = null,
     trailingContent: (@Composable RowScope.() -> Unit)? = null
 ) {
@@ -451,7 +462,7 @@ fun ListRow(
             if (selectedCheckmark == true) {
                 Spacer(Modifier.width(8.dp))
                 Icon(
-                    imageVector = Icons.Rounded.Check,
+                    imageVector = Icons.Outlined.Check,
                     contentDescription = "Selected",
                     tint = checkmarkTint,
                     modifier = Modifier.size(20.dp)
@@ -459,9 +470,9 @@ fun ListRow(
             } else if (showChevron) {
                 Spacer(Modifier.width(6.dp))
                 Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
+                    imageVector = Icons.Outlined.ChevronRight,
                     contentDescription = null,
-                    tint = KinetixTokens.Colors.TextTertiary,
+                    tint = KinetixTokens.Colors.TextSecondary,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -470,24 +481,26 @@ fun ListRow(
 }
 
 /**
- * PrimaryButton with spring press scale and optional haptic confirmation.
+ * PrimaryButton with spring press scale and single-accent #FA114F styling.
  */
 @Composable
 fun PrimaryButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    containerColor: Color = KinetixTokens.Colors.Workout,
-    contentColor: Color = KinetixTokens.Colors.OnWorkout,
+    containerColor: Color = KinetixTokens.Colors.Accent,
+    contentColor: Color = KinetixTokens.Colors.TextPrimary,
     icon: ImageVector? = null,
     enabled: Boolean = true,
     strongHaptic: Boolean = false
 ) {
     val view = LocalView.current
+    val hapticsEnabled = LocalHapticsEnabled.current
     val interactionSource = remember { MutableInteractionSource() }
     Button(
         onClick = {
-            view.performHapticFeedback(
+            view.performKinetixHaptic(
+                hapticsEnabled,
                 if (strongHaptic) HapticFeedbackConstants.LONG_PRESS else HapticFeedbackConstants.KEYBOARD_TAP
             )
             onClick()
@@ -498,8 +511,8 @@ fun PrimaryButton(
         colors = ButtonDefaults.buttonColors(
             containerColor = containerColor,
             contentColor = contentColor,
-            disabledContainerColor = KinetixTokens.Colors.NestedSurface,
-            disabledContentColor = KinetixTokens.Colors.TextTertiary
+            disabledContainerColor = KinetixTokens.Colors.Surface2,
+            disabledContentColor = KinetixTokens.Colors.TextSecondary
         ),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
         modifier = modifier
@@ -535,26 +548,29 @@ fun BottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = KinetixTokens.Radius.SheetShape,
-        containerColor = KinetixTokens.Colors.CardSurface,
+        containerColor = KinetixTokens.Colors.Surface,
         contentColor = KinetixTokens.Colors.TextPrimary,
+        scrimColor = Color.Black.copy(alpha = 0.65f),
         dragHandle = {
             BottomSheetDefaults.DragHandle(
-                color = KinetixTokens.Colors.TextTertiary,
+                color = KinetixTokens.Colors.Surface3,
                 width = 38.dp,
                 height = 4.dp
             )
         }
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Translucent blurred header surface
-            Surface(
-                color = KinetixTokens.Colors.SheetHeaderTint,
-                modifier = Modifier.fillMaxWidth()
+            GlassSurface(
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                shadowElevation = 0.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -575,7 +591,11 @@ fun BottomSheet(
                     headerAction?.invoke(this)
                 }
             }
-            HorizontalDivider(thickness = 0.5.dp, color = KinetixTokens.Colors.Hairline)
+            Spacer(Modifier.height(4.dp))
+            HorizontalDivider(
+                thickness = KinetixTokens.Spacing.SeparatorWidth,
+                color = KinetixTokens.Colors.Separator
+            )
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -587,7 +607,10 @@ fun BottomSheet(
 }
 
 /**
- * Apple-style Stepper with tactile haptics, large numeric readout, and 0.97 press bounce.
+ * Apple-style Stepper supporting:
+ * 1) Tactile haptics (respecting global haptics toggle),
+ * 2) Long-press continuous auto-repeat on - / +,
+ * 3) Optional tap-to-type numeric entry directly on the value readout.
  */
 @Composable
 fun Stepper(
@@ -600,21 +623,27 @@ fun Stepper(
     incrementEnabled: Boolean = true,
     accentColor: Color = KinetixTokens.Colors.TextPrimary,
     decrementTestTag: String? = null,
-    incrementTestTag: String? = null
+    incrementTestTag: String? = null,
+    initialRawValueForTyping: String = "",
+    keyboardType: KeyboardType = KeyboardType.Number,
+    onDirectValueCommit: ((String) -> Unit)? = null
 ) {
     val view = LocalView.current
+    val hapticsEnabled = LocalHapticsEnabled.current
+    var showTypeDialog by remember { mutableStateOf(false) }
+
     Surface(
         modifier = modifier,
         shape = KinetixTokens.Radius.NestedShape,
-        color = KinetixTokens.Colors.NestedSurface,
-        border = BorderStroke(0.5.dp, KinetixTokens.Colors.Hairline)
+        color = KinetixTokens.Colors.Surface2,
+        border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator)
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = label,
+                text = label.uppercase(),
                 style = MaterialTheme.typography.labelMedium,
                 color = KinetixTokens.Colors.TextSecondary
             )
@@ -623,7 +652,18 @@ fun Stepper(
                 text = valueText,
                 style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                 color = accentColor,
-                maxLines = 1
+                maxLines = 1,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .then(
+                        if (onDirectValueCommit != null) {
+                            Modifier
+                                .clickable { showTypeDialog = true }
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        } else {
+                            Modifier
+                        }
+                    )
             )
             Spacer(Modifier.height(8.dp))
             Row(
@@ -631,27 +671,84 @@ fun Stepper(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 StepperButton(
-                    icon = Icons.Rounded.Remove,
+                    icon = Icons.Outlined.Remove,
                     contentDescription = "Decrease $label",
                     enabled = decrementEnabled,
                     modifier = if (decrementTestTag != null) Modifier.testTag(decrementTestTag) else Modifier,
-                    onClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    onStep = {
+                        view.performKinetixHaptic(hapticsEnabled, HapticFeedbackConstants.CLOCK_TICK)
                         onDecrement()
                     }
                 )
                 StepperButton(
-                    icon = Icons.Rounded.Add,
+                    icon = Icons.Outlined.Add,
                     contentDescription = "Increase $label",
                     enabled = incrementEnabled,
                     modifier = if (incrementTestTag != null) Modifier.testTag(incrementTestTag) else Modifier,
-                    onClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    onStep = {
+                        view.performKinetixHaptic(hapticsEnabled, HapticFeedbackConstants.CLOCK_TICK)
                         onIncrement()
                     }
                 )
             }
         }
+    }
+
+    if (showTypeDialog && onDirectValueCommit != null) {
+        var draft by remember(showTypeDialog, valueText) {
+            mutableStateOf(
+                initialRawValueForTyping.ifBlank {
+                    valueText.filter { it.isDigit() || it == '.' }
+                }
+            )
+        }
+        AlertDialog(
+            onDismissRequest = { showTypeDialog = false },
+            containerColor = KinetixTokens.Colors.Surface,
+            title = {
+                Text("Enter $label", color = KinetixTokens.Colors.TextPrimary)
+            },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = keyboardType,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            onDirectValueCommit(draft.trim())
+                            showTypeDialog = false
+                        }
+                    ),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = KinetixTokens.Colors.Accent,
+                        unfocusedBorderColor = KinetixTokens.Colors.Separator,
+                        focusedTextColor = KinetixTokens.Colors.TextPrimary,
+                        unfocusedTextColor = KinetixTokens.Colors.TextPrimary,
+                        cursorColor = KinetixTokens.Colors.Accent
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDirectValueCommit(draft.trim())
+                        showTypeDialog = false
+                    }
+                ) {
+                    Text("Apply", color = KinetixTokens.Colors.Accent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTypeDialog = false }) {
+                    Text("Cancel", color = KinetixTokens.Colors.TextSecondary)
+                }
+            }
+        )
     }
 }
 
@@ -660,25 +757,54 @@ private fun StepperButton(
     icon: ImageVector,
     contentDescription: String,
     enabled: Boolean,
-    onClick: () -> Unit,
+    onStep: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val currentStep by rememberUpdatedState(onStep)
+    val currentEnabled by rememberUpdatedState(enabled)
     val interactionSource = remember { MutableInteractionSource() }
+    var didAutoRepeat by remember { mutableStateOf(false) }
+
     Surface(
-        onClick = onClick,
+        onClick = {
+            if (!didAutoRepeat) {
+                currentStep()
+            }
+            didAutoRepeat = false
+        },
         enabled = enabled,
         interactionSource = interactionSource,
         shape = RoundedCornerShape(10.dp),
-        color = Color(0xFF3A3A3C),
+        color = KinetixTokens.Colors.Separator,
         modifier = modifier
             .size(48.dp)
             .applePressScale(enabled = enabled, interactionSource = interactionSource)
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    didAutoRepeat = false
+                    val releasedEarly = withTimeoutOrNull(320L) {
+                        waitForUpOrCancellation()
+                    }
+                    if (releasedEarly == null) {
+                        didAutoRepeat = true
+                        while (currentEnabled) {
+                            currentStep()
+                            val releasedDuringHold = withTimeoutOrNull(85L) {
+                                waitForUpOrCancellation()
+                            }
+                            if (releasedDuringHold != null) break
+                        }
+                    }
+                }
+            }
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
-                tint = if (enabled) KinetixTokens.Colors.TextPrimary else KinetixTokens.Colors.TextTertiary,
+                tint = if (enabled) KinetixTokens.Colors.TextPrimary else KinetixTokens.Colors.TextSecondary,
                 modifier = Modifier.size(20.dp)
             )
         }
@@ -686,8 +812,8 @@ private fun StepperButton(
 }
 
 /**
- * Custom iOS-style tactile slider with circular white thumb, large live value readout,
- * and discrete haptic ticks — distinct from progress bars.
+ * Custom iOS-style tactile slider with flat circular white thumb, large live value readout,
+ * and discrete haptic ticks — zero shadows or glows.
  */
 @Composable
 fun AppleCustomSlider(
@@ -698,9 +824,10 @@ fun AppleCustomSlider(
     stepSize: Float,
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
-    accentColor: Color = KinetixTokens.Colors.Hydration
+    accentColor: Color = KinetixTokens.Colors.Accent
 ) {
     val view = LocalView.current
+    val hapticsEnabled = LocalHapticsEnabled.current
     val min = valueRange.start
     val max = valueRange.endInclusive.coerceAtLeast(min + 0.001f)
     val span = max - min
@@ -721,7 +848,7 @@ fun AppleCustomSlider(
         val tick = if (stepSize > 0f) ((finalVal - min) / stepSize).roundToInt() else (clamped * 20).roundToInt()
         if (tick != lastHapticTick) {
             lastHapticTick = tick
-            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            view.performKinetixHaptic(hapticsEnabled, HapticFeedbackConstants.CLOCK_TICK)
         }
         onValueChange(finalVal)
     }
@@ -772,7 +899,7 @@ fun AppleCustomSlider(
 
                 // Track background
                 drawLine(
-                    color = Color(0xFF3A3A3C),
+                    color = KinetixTokens.Colors.Separator,
                     start = Offset(thumbPx, centerY),
                     end = Offset(size.width - thumbPx, centerY),
                     strokeWidth = trackH,
@@ -786,15 +913,9 @@ fun AppleCustomSlider(
                     strokeWidth = trackH,
                     cap = StrokeCap.Round
                 )
-                // Subtle shadow ring behind white iOS thumb
+                // Flat crisp circular white iOS thumb
                 drawCircle(
-                    color = Color.Black.copy(alpha = 0.35f),
-                    radius = thumbPx + 1.5.dp.toPx(),
-                    center = Offset(thumbX, centerY)
-                )
-                // Crisp circular white iOS thumb
-                drawCircle(
-                    color = Color.White,
+                    color = KinetixTokens.Colors.TextPrimary,
                     radius = thumbPx,
                     center = Offset(thumbX, centerY)
                 )
@@ -826,7 +947,7 @@ fun EmptyState(
             modifier = Modifier
                 .size(38.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(KinetixTokens.Colors.NestedSurface),
+                .background(KinetixTokens.Colors.Surface2),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -846,7 +967,7 @@ fun EmptyState(
             Surface(
                 onClick = onAction,
                 shape = KinetixTokens.Radius.PillShape,
-                color = accentColor.copy(alpha = 0.16f),
+                color = KinetixTokens.Colors.AccentSoft,
                 modifier = Modifier.height(36.dp)
             ) {
                 Box(
@@ -856,7 +977,7 @@ fun EmptyState(
                     Text(
                         text = actionLabel,
                         style = MaterialTheme.typography.labelLarge,
-                        color = accentColor
+                        color = KinetixTokens.Colors.Accent
                     )
                 }
             }
@@ -909,7 +1030,7 @@ fun AppleLargeTitleHeader(
         Column(modifier = Modifier.weight(1f)) {
             if (!subtitle.isNullOrBlank()) {
                 Text(
-                    text = subtitle,
+                    text = subtitle.uppercase(),
                     style = MaterialTheme.typography.labelMedium,
                     color = KinetixTokens.Colors.TextSecondary
                 )
@@ -944,6 +1065,7 @@ fun AppleCollapsedNavBar(
     modifier: Modifier = Modifier,
     trailing: (@Composable RowScope.() -> Unit)? = null
 ) {
+    val reduceMotion = rememberReduceAnimations()
     val showCollapsed by remember(listState) {
         derivedStateOf {
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 70
@@ -951,39 +1073,39 @@ fun AppleCollapsedNavBar(
     }
     AnimatedVisibility(
         visible = showCollapsed,
-        enter = fadeIn(tween(180)),
-        exit = fadeOut(tween(150)),
+        enter = fadeIn(KinetixTokens.Motion.tabFadeTween(reduceMotion)),
+        exit = fadeOut(KinetixTokens.Motion.tabFadeTween(reduceMotion)),
         modifier = modifier
     ) {
-        Surface(
-            color = KinetixTokens.Colors.BlurredChrome,
-            modifier = Modifier.fillMaxWidth()
+        GlassSurface(
+            shape = RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp),
+            shadowElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp)
         ) {
-            Column {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .padding(horizontal = 16.dp)
-                ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = KinetixTokens.Colors.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.align(Alignment.Center)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .padding(horizontal = 16.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = KinetixTokens.Colors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+                if (trailing != null) {
+                    Row(
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                        verticalAlignment = Alignment.CenterVertically,
+                        content = trailing
                     )
-                    if (trailing != null) {
-                        Row(
-                            modifier = Modifier.align(Alignment.CenterEnd),
-                            verticalAlignment = Alignment.CenterVertically,
-                            content = trailing
-                        )
-                    }
                 }
-                HorizontalDivider(thickness = 0.5.dp, color = KinetixTokens.Colors.Hairline)
             }
         }
     }
@@ -1026,7 +1148,7 @@ fun ShimmerListPlaceholder(
                         .height(16.dp)
                         .graphicsLayer { this.alpha = alpha }
                         .clip(RoundedCornerShape(6.dp))
-                        .background(KinetixTokens.Colors.NestedSurface)
+                        .background(KinetixTokens.Colors.Surface2)
                 )
                 Spacer(Modifier.height(8.dp))
                 Box(
@@ -1035,7 +1157,7 @@ fun ShimmerListPlaceholder(
                         .height(12.dp)
                         .graphicsLayer { this.alpha = alpha }
                         .clip(RoundedCornerShape(6.dp))
-                        .background(KinetixTokens.Colors.NestedSurface)
+                        .background(KinetixTokens.Colors.Surface2)
                 )
             }
         }
@@ -1059,8 +1181,8 @@ fun AppleSavedToast(
     ) {
         Surface(
             shape = KinetixTokens.Radius.PillShape,
-            color = KinetixTokens.Colors.NestedSurface,
-            border = BorderStroke(0.5.dp, KinetixTokens.Colors.Hairline)
+            color = KinetixTokens.Colors.Surface2,
+            border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator)
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -1068,9 +1190,9 @@ fun AppleSavedToast(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Check,
+                    imageVector = Icons.Outlined.Check,
                     contentDescription = null,
-                    tint = KinetixTokens.Colors.StatusInRangeFg,
+                    tint = KinetixTokens.Colors.Accent,
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
