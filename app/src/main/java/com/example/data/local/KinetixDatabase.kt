@@ -16,6 +16,7 @@ import com.example.data.local.dao.UserProfileDao
 import com.example.data.local.dao.WaterDao
 import com.example.data.local.dao.WorkoutDao
 import com.example.data.local.entity.CycleLogEntity
+import com.example.data.local.entity.EverydayDietItemEntity
 import com.example.data.local.entity.ExerciseEntity
 import com.example.data.local.entity.ExerciseOverrideEntity
 import com.example.data.local.entity.FoodItemCacheEntity
@@ -45,13 +46,14 @@ import com.example.data.local.entity.WorkoutSetEntity
         WorkoutSetEntity::class,
         FoodItemCacheEntity::class,
         FoodLogEntity::class,
+        EverydayDietItemEntity::class,
         WaterLogEntity::class,
         WaterScheduleStateEntity::class,
         StepRecordEntity::class,
         ProgressPhotoEntity::class,
         CycleLogEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class KinetixDatabase : RoomDatabase() {
@@ -181,6 +183,33 @@ abstract class KinetixDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `user_profile` ADD COLUMN `dietaryPreference` TEXT NOT NULL DEFAULT 'AUTO'")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `everyday_diet_items` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `foodKey` TEXT NOT NULL,
+                        `foodName` TEXT NOT NULL,
+                        `mealSlot` TEXT NOT NULL,
+                        `grams` REAL NOT NULL,
+                        `kcal` INTEGER NOT NULL,
+                        `proteinG` REAL NOT NULL,
+                        `carbsG` REAL NOT NULL,
+                        `fatG` REAL NOT NULL,
+                        `servingSizeG` REAL NOT NULL,
+                        `servingLabel` TEXT NOT NULL,
+                        `isLocked` INTEGER NOT NULL,
+                        `sortOrder` INTEGER NOT NULL,
+                        `updatedAtEpochMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_everyday_diet_items_sortOrder` ON `everyday_diet_items` (`sortOrder`)")
+            }
+        }
+
         @Volatile
         private var instance: KinetixDatabase? = null
 
@@ -195,7 +224,7 @@ abstract class KinetixDatabase : RoomDatabase() {
                 appContext,
                 KinetixDatabase::class.java,
                 DB_NAME
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
             val hasAsset = runCatching {
                 appContext.assets.open(ASSET_DB_PATH).use { true }
             }.getOrDefault(false)

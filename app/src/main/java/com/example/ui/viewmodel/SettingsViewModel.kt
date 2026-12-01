@@ -122,14 +122,16 @@ class SettingsViewModel(
                 periodLengthDays = periodLengthDays?.coerceIn(2, 10) ?: cur.periodLengthDays,
                 sportType = sportType?.name ?: cur.sportType,
                 weightUnit = weightUnit?.name ?: cur.weightUnit,
-                defaultRestSeconds = defaultRestSeconds?.coerceIn(15, 600) ?: cur.defaultRestSeconds,
+                defaultRestSeconds = defaultRestSeconds?.coerceIn(5, 600) ?: cur.defaultRestSeconds,
                 hapticsEnabled = hapticsEnabled?.let { if (it) 1 else 0 } ?: cur.hapticsEnabled,
                 reduceMotionEnabled = reduceMotionEnabled?.let { if (it) 1 else 0 } ?: cur.reduceMotionEnabled,
                 customKcalTarget = customKcalTarget?.coerceAtLeast(0) ?: cur.customKcalTarget,
                 customProteinTargetG = customProteinTargetG?.coerceAtLeast(0) ?: cur.customProteinTargetG
             )
             userProfileRepository.saveProfile(updated)
-            waterRepository.rescheduleFromCurrentState()
+            waterRepository.rescheduleFromCurrentState(
+                useProfileTimes = wakeTimeMinutes != null || bedTimeMinutes != null
+            )
         }
     }
 

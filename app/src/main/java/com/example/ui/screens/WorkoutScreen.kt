@@ -168,6 +168,12 @@ fun WorkoutScreen(
     onDiscardWorkout: () -> Unit,
     onSelectActiveExercise: (String) -> Unit,
     onUpdateExerciseConfig: (String, ExerciseSessionConfig) -> Unit,
+    onSaveExerciseConfig: (
+        exerciseId: String,
+        config: ExerciseSessionConfig,
+        persistAsDefault: Boolean,
+        restartRunningTimer: Boolean
+    ) -> Unit = { id, cfg, _, _ -> onUpdateExerciseConfig(id, cfg) },
     onSkipActiveExercise: (String) -> Unit,
     onInspectExercise: (exerciseId: String, name: String, muscle: String, head: String) -> Unit,
     onDismissExerciseInspect: () -> Unit,
@@ -296,6 +302,7 @@ fun WorkoutScreen(
                 bottomClearance = listBottomPadding,
                 onSelectExercise = onSelectActiveExercise,
                 onUpdateConfig = onUpdateExerciseConfig,
+                onSaveConfig = onSaveExerciseConfig,
                 onSkipExercise = onSkipActiveExercise,
                 onInspectExercise = onInspectExercise,
                 onLogSet = onLogSet,
@@ -1915,6 +1922,7 @@ private fun ActiveWorkoutFullScreen(
     bottomClearance: Dp,
     onSelectExercise: (String) -> Unit,
     onUpdateConfig: (String, ExerciseSessionConfig) -> Unit,
+    onSaveConfig: (String, ExerciseSessionConfig, Boolean, Boolean) -> Unit,
     onSkipExercise: (String) -> Unit,
     onInspectExercise: (String, String, String, String) -> Unit,
     onLogSet: (
@@ -2144,6 +2152,9 @@ private fun ActiveWorkoutFullScreen(
                     },
                     onOpenCustomize = { customizingBlockId = currentBlock.exerciseId },
                     onUpdateConfig = { updated -> onUpdateConfig(currentBlock.exerciseId, updated) },
+                    onSaveConfig = { updated, persist, restartTimer ->
+                        onSaveConfig(currentBlock.exerciseId, updated, persist, restartTimer)
+                    },
                     onLogSet = { setNumber, weightKg, reps, setType, rpe, tempo ->
                         onLogSet(
                             currentBlock.exerciseId,
@@ -2249,7 +2260,9 @@ private fun ActiveWorkoutFullScreen(
             CustomizeExerciseSheet(
                 block = block,
                 weightUnit = state.weightUnit,
-                onSaveConfig = { updated -> onUpdateConfig(block.exerciseId, updated) },
+                onSaveConfig = { updated, persist ->
+                    onSaveConfig(block.exerciseId, updated, persist, false)
+                },
                 onSkipToday = {
                     onSkipExercise(block.exerciseId)
                     customizingBlockId = null
@@ -2303,6 +2316,7 @@ private fun FocusedExerciseSessionCard(
     onInspect: () -> Unit,
     onOpenCustomize: () -> Unit,
     onUpdateConfig: (ExerciseSessionConfig) -> Unit,
+    onSaveConfig: (ExerciseSessionConfig, Boolean, Boolean) -> Unit,
     onLogSet: (Int, Double, Int, SetType, Double?, String) -> Unit,
     onUpdateLoggedSet: (WorkoutSetEntity) -> Unit,
     onDeleteSet: (Long) -> Unit,
@@ -2321,6 +2335,7 @@ private fun FocusedExerciseSessionCard(
         mutableIntStateOf(block.suggestedReps)
     }
     var showRpeTempoDialog by remember { mutableStateOf(false) }
+    var showRestEditorSheet by remember { mutableStateOf(false) }
     var editingLoggedSet by remember { mutableStateOf<WorkoutSetEntity?>(null) }
     var loggedSetMenuId by remember { mutableStateOf<Long?>(null) }
     var loggedSetAnchorBounds by remember { mutableStateOf<Rect?>(null) }
@@ -2477,7 +2492,13 @@ private fun FocusedExerciseSessionCard(
                         )
                     }
                     Spacer(Modifier.width(12.dp))
-                    Column {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showRestEditorSheet = true }
+                            .padding(vertical = 2.dp)
+                    ) {
                         Text(
                             text = when {
                                 restTimer.isRunning -> "Resting"
@@ -2487,14 +2508,27 @@ private fun FocusedExerciseSessionCard(
                             style = MaterialTheme.typography.titleMedium,
                             color = KinetixTokens.Colors.TextPrimary
                         )
-                        Text(
-                            text = "Set #${block.loggedSets.size + 1} · ${block.config.restSeconds}s preset",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = KinetixTokens.Colors.TextSecondary
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Set #${block.loggedSets.size + 1} · ${block.config.restSeconds}s preset",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = KinetixTokens.Colors.TextSecondary
+                            )
+                            Text(
+                                text = "Edit",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = KinetixTokens.Colors.Accent
+                            )
+                        }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     if (timerActive) {
                         IconButton(onClick = { onAdjustRestTimer(-15) }) {
                             Text("-15", style = MaterialTheme.typography.labelLarge, color = KinetixTokens.Colors.TextSecondary)
@@ -2513,6 +2547,17 @@ private fun FocusedExerciseSessionCard(
                             Icon(Icons.Outlined.SkipNext, contentDescription = "Skip rest", tint = KinetixTokens.Colors.TextSecondary)
                         }
                     } else {
+                        IconButton(
+                            onClick = { showRestEditorSheet = true },
+                            modifier = Modifier.testTag("edit_rest_timer_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = "Edit rest duration",
+                                tint = KinetixTokens.Colors.TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                         TextButton(onClick = { onStartRestTimer(block.config.restSeconds) }) {
                             Text("Start", color = KinetixTokens.Colors.Accent)
                         }
@@ -2902,17 +2947,142 @@ private fun FocusedExerciseSessionCard(
             }
         )
     }
+    if (showRestEditorSheet) {
+        var customRest by remember(block.exerciseId, showRestEditorSheet) {
+            mutableIntStateOf(block.config.restSeconds.coerceIn(5, 600))
+        }
+        var persistDefault by remember(block.exerciseId, showRestEditorSheet) { mutableStateOf(true) }
+        val isTimerCurrentlyActive = restTimer.isRunning || restTimer.isPaused || restTimer.remainingSeconds > 0
+        BottomSheet(
+            title = "Customize Rest Timer",
+            subtitle = block.exerciseName,
+            onDismiss = { showRestEditorSheet = false }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Stepper(
+                    label = "Rest Duration (sec)",
+                    valueText = "${customRest}s",
+                    onDecrement = { customRest = (customRest - 5).coerceAtLeast(5) },
+                    onIncrement = { customRest = (customRest + 5).coerceAtMost(600) },
+                    decrementEnabled = customRest > 5,
+                    incrementEnabled = customRest < 600,
+                    accentColor = KinetixTokens.Colors.Accent,
+                    initialRawValueForTyping = customRest.toString(),
+                    onDirectValueCommit = { raw ->
+                        raw.toIntOrNull()?.let { customRest = it.coerceIn(5, 600) }
+                    },
+                    decrementTestTag = "rest_editor_dec",
+                    incrementTestTag = "rest_editor_inc",
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(30, 45, 60, 75, 90, 120, 150, 180).forEach { presetSec ->
+                        FilterChip(
+                            selected = customRest == presetSec,
+                            onClick = { customRest = presetSec },
+                            label = { Text("${presetSec}s") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = KinetixTokens.Colors.AccentSoft,
+                                selectedLabelColor = KinetixTokens.Colors.Accent
+                            )
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(KinetixTokens.Radius.NestedShape)
+                        .background(KinetixTokens.Colors.Surface2)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Save as default for this exercise",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = KinetixTokens.Colors.TextPrimary
+                        )
+                        Text(
+                            text = "Automatically remembered for future workouts",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = KinetixTokens.Colors.TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = persistDefault,
+                        onCheckedChange = { persistDefault = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = KinetixTokens.Colors.TextPrimary,
+                            checkedTrackColor = KinetixTokens.Colors.Accent,
+                            uncheckedThumbColor = KinetixTokens.Colors.TextSecondary,
+                            uncheckedTrackColor = KinetixTokens.Colors.Surface,
+                            uncheckedBorderColor = KinetixTokens.Colors.Separator
+                        )
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (isTimerCurrentlyActive) {
+                        OutlinedButton(
+                            onClick = {
+                                onSaveConfig(block.config.copy(restSeconds = customRest), persistDefault, false)
+                                showRestEditorSheet = false
+                            },
+                            shape = KinetixTokens.Radius.ControlShape,
+                            border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                        ) {
+                            Text("Save Only", color = KinetixTokens.Colors.TextPrimary)
+                        }
+                    }
+                    PrimaryButton(
+                        text = if (isTimerCurrentlyActive) "Apply Now (${customRest}s)" else "Save Rest (${customRest}s)",
+                        onClick = {
+                            onSaveConfig(
+                                block.config.copy(restSeconds = customRest),
+                                persistDefault,
+                                isTimerCurrentlyActive
+                            )
+                            showRestEditorSheet = false
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("save_rest_timer_btn")
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CustomizeExerciseSheet(
     block: ActiveExerciseBlock,
     weightUnit: WeightUnit,
-    onSaveConfig: (ExerciseSessionConfig) -> Unit,
+    onSaveConfig: (ExerciseSessionConfig, Boolean) -> Unit,
     onSkipToday: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var cfg by remember(block.exerciseId) { mutableStateOf(block.config) }
+    var persistAsDefault by remember(block.exerciseId) { mutableStateOf(true) }
     val stepDisplayOptions = remember(weightUnit) {
         if (weightUnit == WeightUnit.KG) listOf(0.5, 1.25, 2.5, 5.0)
         else listOf(1.0, 2.5, 5.0, 10.0)
@@ -2929,7 +3099,7 @@ private fun CustomizeExerciseSheet(
         headerAction = {
             TextButton(
                 onClick = {
-                    onSaveConfig(cfg)
+                    onSaveConfig(cfg, persistAsDefault)
                     onDismiss()
                 }
             ) {
@@ -2937,7 +3107,7 @@ private fun CustomizeExerciseSheet(
             }
         },
         onDismiss = {
-            onSaveConfig(cfg)
+            onSaveConfig(cfg, persistAsDefault)
             onDismiss()
         }
     ) {
@@ -2958,11 +3128,34 @@ private fun CustomizeExerciseSheet(
                 Stepper(
                     label = "Rest (sec)",
                     valueText = "${cfg.restSeconds}s",
-                    onDecrement = { cfg = cfg.copy(restSeconds = (cfg.restSeconds - 15).coerceAtLeast(15)) },
-                    onIncrement = { cfg = cfg.copy(restSeconds = (cfg.restSeconds + 15).coerceAtMost(360)) },
+                    onDecrement = { cfg = cfg.copy(restSeconds = (cfg.restSeconds - 5).coerceAtLeast(5)) },
+                    onIncrement = { cfg = cfg.copy(restSeconds = (cfg.restSeconds + 5).coerceAtMost(600)) },
+                    decrementEnabled = cfg.restSeconds > 5,
+                    incrementEnabled = cfg.restSeconds < 600,
                     accentColor = KinetixTokens.Colors.Accent,
+                    initialRawValueForTyping = cfg.restSeconds.toString(),
+                    onDirectValueCommit = { raw ->
+                        raw.toIntOrNull()?.let { cfg = cfg.copy(restSeconds = it.coerceIn(5, 600)) }
+                    },
                     modifier = Modifier.weight(1f)
                 )
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(30, 45, 60, 75, 90, 120, 150, 180).forEach { sec ->
+                    FilterChip(
+                        selected = cfg.restSeconds == sec,
+                        onClick = { cfg = cfg.copy(restSeconds = sec) },
+                        label = { Text("${sec}s") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = KinetixTokens.Colors.AccentSoft,
+                            selectedLabelColor = KinetixTokens.Colors.Accent
+                        )
+                    )
+                }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -3030,6 +3223,40 @@ private fun CustomizeExerciseSheet(
                 Switch(
                     checked = cfg.autoStartRest,
                     onCheckedChange = { cfg = cfg.copy(autoStartRest = it) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = KinetixTokens.Colors.TextPrimary,
+                        checkedTrackColor = KinetixTokens.Colors.Accent,
+                        uncheckedThumbColor = KinetixTokens.Colors.TextSecondary,
+                        uncheckedTrackColor = KinetixTokens.Colors.Surface,
+                        uncheckedBorderColor = KinetixTokens.Colors.Separator
+                    )
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(KinetixTokens.Radius.NestedShape)
+                    .background(KinetixTokens.Colors.Surface2)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Save as default for future workouts",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = KinetixTokens.Colors.TextPrimary
+                    )
+                    Text(
+                        text = "Remember sets, reps, rest time, and cues in your split",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = KinetixTokens.Colors.TextSecondary
+                    )
+                }
+                Switch(
+                    checked = persistAsDefault,
+                    onCheckedChange = { persistAsDefault = it },
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = KinetixTokens.Colors.TextPrimary,
                         checkedTrackColor = KinetixTokens.Colors.Accent,

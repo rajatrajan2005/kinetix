@@ -10,7 +10,8 @@ import kotlin.math.max
  * Persists daily steps in Room while handling hardware TYPE_STEP_COUNTER resets across device reboots.
  */
 class StepRepository(
-    private val stepDao: StepDao
+    private val stepDao: StepDao,
+    private val onStepsChanged: suspend () -> Unit = {}
 ) {
     fun observeTodaySteps(epochDay: Long = LocalDate.now().toEpochDay()): Flow<StepRecordEntity?> =
         stepDao.observeStepRecord(epochDay)
@@ -57,6 +58,9 @@ class StepRepository(
         }
 
         stepDao.upsertStepRecord(updated)
+        if (existing == null || updated.stepsToday != existing.stepsToday) {
+            onStepsChanged()
+        }
         return updated
     }
 }

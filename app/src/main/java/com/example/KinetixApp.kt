@@ -7,7 +7,9 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.example.di.AppContainer
 import com.example.steps.StepSyncWorker
+import com.example.steps.widget.StepsWidgetUpdater
 import com.example.water.HydrationWorker
+import com.example.water.widget.WaterWidgetUpdater
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,7 +38,11 @@ class KinetixApp : Application(), Configuration.Provider {
             container.workoutRepository.ensureSportExercisesSeeded()
             container.workoutRepository.ensureStarterSplitIfEmpty()
             container.workoutRepository.repairSplitAndExerciseTags()
+            container.nutritionRepository.ensureDefaultIndianFoodsSeeded()
             container.waterRepository.onFirstAppOpenToday()
+            container.stepsReminderScheduler.scheduleNextReminder()
+            WaterWidgetUpdater.pushUpdate(this@KinetixApp)
+            StepsWidgetUpdater.pushUpdate(this@KinetixApp)
             enqueueBackgroundWork()
         }
     }

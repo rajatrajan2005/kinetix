@@ -18,11 +18,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -105,7 +102,7 @@ import com.example.ui.theme.LocalHapticsEnabled
 import com.example.ui.theme.performKinetixHaptic
 import com.example.ui.theme.rememberReduceAnimations
 import com.example.ui.theme.rememberReduceTransparency
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /**
@@ -763,7 +760,23 @@ private fun StepperButton(
     val currentStep by rememberUpdatedState(onStep)
     val currentEnabled by rememberUpdatedState(enabled)
     val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
     var didAutoRepeat by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isPressed) {
+        if (isPressed && currentEnabled) {
+            didAutoRepeat = false
+            delay(380L)
+            didAutoRepeat = true
+            while (currentEnabled) {
+                currentStep()
+                delay(90L)
+            }
+        } else if (!isPressed) {
+            delay(50L)
+            didAutoRepeat = false
+        }
+    }
 
     Surface(
         onClick = {
@@ -779,26 +792,6 @@ private fun StepperButton(
         modifier = modifier
             .size(48.dp)
             .applePressScale(enabled = enabled, interactionSource = interactionSource)
-            .pointerInput(enabled) {
-                if (!enabled) return@pointerInput
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    didAutoRepeat = false
-                    val releasedEarly = withTimeoutOrNull(320L) {
-                        waitForUpOrCancellation()
-                    }
-                    if (releasedEarly == null) {
-                        didAutoRepeat = true
-                        while (currentEnabled) {
-                            currentStep()
-                            val releasedDuringHold = withTimeoutOrNull(85L) {
-                                waitForUpOrCancellation()
-                            }
-                            if (releasedDuringHold != null) break
-                        }
-                    }
-                }
-            }
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(

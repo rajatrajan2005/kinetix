@@ -8,6 +8,7 @@ import androidx.core.content.ContextCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.example.di.AppContainer
+import com.example.steps.widget.StepsWidgetUpdater
 
 class StepSyncWorker(
     appContext: Context,
@@ -20,12 +21,22 @@ class StepSyncWorker(
                 applicationContext,
                 Manifest.permission.ACTIVITY_RECOGNITION
             ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) return Result.success()
+            if (!granted) {
+                StepsWidgetUpdater.pushUpdate(applicationContext)
+                return Result.success()
+            }
         }
 
         val container = AppContainer.get(applicationContext)
-        val count = container.stepSensorManager.readSingleHardwareCount() ?: return Result.success()
-        container.stepRepository.recordHardwareCounter(count)
+        val count = container.stepSensorManager.readSingleHardwareCount()
+        if (count != null) {
+            val record = container.stepRepository.recordHardwareCounter(count)
+            val goal = container.userProfileRepository.getProfileOnce().stepGoal
+            if (goal > 0 && record.stepsToday >= goal) {
+                container.stepsReminderScheduler.dismissNotification()
+            }
+        }
+        StepsWidgetUpdater.pushUpdate(applicationContext)
         return Result.success()
     }
 

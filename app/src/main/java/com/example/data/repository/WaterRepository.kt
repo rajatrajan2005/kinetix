@@ -15,7 +15,8 @@ import java.time.LocalTime
 class WaterRepository(
     private val waterDao: WaterDao,
     private val userProfileDao: UserProfileDao,
-    private val alarmScheduler: WaterAlarmScheduler
+    private val alarmScheduler: WaterAlarmScheduler,
+    private val onWaterChanged: suspend () -> Unit = {}
 ) {
     fun observeTodayLogs(epochDay: Long = LocalDate.now().toEpochDay()): Flow<List<WaterLogEntity>> =
         waterDao.observeWaterLogsForDay(epochDay)
@@ -58,8 +59,22 @@ class WaterRepository(
 
     suspend fun setWakeTimeMinutes(wakeMinutes: Int, manualOverride: Boolean = true) {
         val profile = userProfileDao.getProfile() ?: UserProfileEntity()
+        setSleepSchedule(
+            wakeMinutes = wakeMinutes,
+            bedMinutes = profile.bedTimeMinutes,
+            manualOverride = manualOverride
+        )
+    }
+
+    suspend fun setSleepSchedule(
+        wakeMinutes: Int,
+        bedMinutes: Int,
+        manualOverride: Boolean = true
+    ) {
+        val profile = userProfileDao.getProfile() ?: UserProfileEntity()
         val updatedProfile = profile.copy(
             wakeTimeMinutes = wakeMinutes.coerceIn(0, 23 * 60 + 59),
+            bedTimeMinutes = bedMinutes.coerceIn(0, 23 * 60 + 59),
             manualWakeOverride = if (manualOverride) 1 else 0
         )
         userProfileDao.upsertProfile(updatedProfile)
@@ -73,6 +88,7 @@ class WaterRepository(
             ),
             isConfirmedAwake = 1
         )
+        onWaterChanged()
     }
 
     suspend fun logWater(amountMl: Int, source: String = "manual") {
@@ -85,12 +101,14 @@ class WaterRepository(
                 source = source
             )
         )
-        rescheduleFromCurrentState()
+        rescheduleInternal(useProfileTimes = false)
+        onWaterChanged()
     }
 
     suspend fun deleteWaterLog(id: Long) {
         waterDao.deleteWaterLog(id)
-        rescheduleFromCurrentState()
+        rescheduleInternal(useProfileTimes = false)
+        onWaterChanged()
     }
 
     suspend fun snoozeMinutes(minutes: Int, amountMl: Int) {
@@ -107,6 +125,7 @@ class WaterRepository(
             )
         }
         alarmScheduler.scheduleReminder(snoozeUntil, amountMl)
+        onWaterChanged()
     }
 
     suspend fun computeTodaySlots(): List<WaterDoseSlot> {
@@ -132,13 +151,18 @@ class WaterRepository(
         )
     }
 
-    suspend fun rescheduleFromCurrentState() {
+    suspend fun rescheduleFromCurrentState(useProfileTimes: Boolean = false) {
+        rescheduleInternal(useProfileTimes = useProfileTimes)
+        onWaterChanged()
+    }
+
+    private suspend fun rescheduleInternal(useProfileTimes: Boolean = false) {
         val todayDate = LocalDate.now()
         val today = todayDate.toEpochDay()
         val profile = userProfileDao.getProfile() ?: UserProfileEntity()
         val state = waterDao.getScheduleStateOnce(today)
-        val wakeMins = state?.wakeMinutes ?: profile.wakeTimeMinutes
-        val bedMins = state?.bedMinutes ?: profile.bedTimeMinutes
+        val wakeMins = if (useProfileTimes) profile.wakeTimeMinutes else (state?.wakeMinutes ?: profile.wakeTimeMinutes)
+        val bedMins = if (useProfileTimes) profile.bedTimeMinutes else (state?.bedMinutes ?: profile.bedTimeMinutes)
         val targetMl = WaterScheduleCalculator.dailyTargetMl(profile.weightKg, profile.waterMlPerKg)
 
         saveAndSchedule(

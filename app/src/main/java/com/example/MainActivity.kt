@@ -79,6 +79,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.di.AppContainer
+import com.example.steps.widget.StepsWidgetUpdater
+import com.example.water.widget.WaterWidgetUpdater
 import com.example.ui.components.GlassSurface
 import com.example.ui.components.GlassVariant
 import com.example.ui.components.applePressScale
@@ -188,9 +190,16 @@ private fun KinetixRoot() {
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                canExactAlarm = container.waterAlarmScheduler.canScheduleExactAlarms()
-                hasMediaListener = container.mediaControlRepository.isAccessGranted()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    canExactAlarm = container.waterAlarmScheduler.canScheduleExactAlarms()
+                    hasMediaListener = container.mediaControlRepository.isAccessGranted()
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    WaterWidgetUpdater.pushUpdateAsync(context)
+                    StepsWidgetUpdater.pushUpdateAsync(context)
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -205,6 +214,12 @@ private fun KinetixRoot() {
     }
     var reduceTransparencyPref by remember {
         mutableStateOf(uiPrefs.getBoolean("reduce_transparency", false))
+    }
+    var stepsReminderEnabledPref by remember {
+        mutableStateOf(container.stepsReminderScheduler.isReminderEnabled())
+    }
+    var stepsReminderMinutesPref by remember {
+        mutableStateOf(container.stepsReminderScheduler.getReminderMinutesOfDay())
     }
     var ringColorsPref by remember {
         mutableStateOf(
@@ -374,6 +389,7 @@ private fun KinetixRoot() {
                                                 onLogWater = dashboardVm::logWater,
                                                 onMarkWakeUpNow = dashboardVm::markWakeUpNow,
                                                 onSetWakeTime = dashboardVm::setWakeTime,
+                                                onSetSleepSchedule = dashboardVm::setSleepSchedule,
                                                 onRequestExactAlarmSettings = {
                                                     context.startActivity(container.waterAlarmScheduler.buildExactAlarmPermissionIntent())
                                                 },
@@ -415,6 +431,7 @@ private fun KinetixRoot() {
                                                 onDiscardWorkout = workoutVm::discardWorkout,
                                                 onSelectActiveExercise = workoutVm::selectActiveExercise,
                                                 onUpdateExerciseConfig = workoutVm::updateExerciseSessionConfig,
+                                                onSaveExerciseConfig = workoutVm::saveExerciseSessionConfig,
                                                 onSkipActiveExercise = workoutVm::skipExerciseForToday,
                                                 onInspectExercise = workoutVm::inspectExerciseById,
                                                 onDismissExerciseInspect = workoutVm::dismissExerciseInspection,
@@ -472,7 +489,17 @@ private fun KinetixRoot() {
                                                 onAddCustomFoodPer100g = nutritionVm::addCustomFood,
                                                 onDeleteCustomFood = nutritionVm::deleteCustomFood,
                                                 onUpdateLog = nutritionVm::updateFoodLog,
-                                                onDeleteLog = nutritionVm::deleteLog
+                                                onDeleteLog = nutritionVm::deleteLog,
+                                                onImportEverydayDietFromTodayOrLatest = nutritionVm::importEverydayDietFromTodayOrLatest,
+                                                onAddFoodToEverydayDiet = nutritionVm::addFoodToEverydayDiet,
+                                                onStepEverydayDietItem = nutritionVm::stepEverydayDietItem,
+                                                onToggleEverydayDietItemLock = nutritionVm::toggleEverydayDietItemLock,
+                                                onDeleteEverydayDietItem = nutritionVm::deleteEverydayDietItem,
+                                                onSelectDietaryPreference = nutritionVm::setDietaryPreference,
+                                                onRunOptimize = nutritionVm::optimizeEverydayDiet,
+                                                onToggleSmartSwap = nutritionVm::toggleSmartSwap,
+                                                onApplyOptimizedDietToToday = nutritionVm::applyOptimizedDietToToday,
+                                                onDismissOptimizerStatus = nutritionVm::clearOptimizerStatus
                                             )
                                         }
 
@@ -525,6 +552,15 @@ private fun KinetixRoot() {
                                                         .putString("ring_color_steps", updated.steps.name)
                                                         .putString("ring_color_water", updated.water.name)
                                                         .apply()
+                                                    StepsWidgetUpdater.pushUpdateAsync(context)
+                                                    WaterWidgetUpdater.pushUpdateAsync(context)
+                                                },
+                                                stepsReminderEnabled = stepsReminderEnabledPref,
+                                                stepsReminderMinutes = stepsReminderMinutesPref,
+                                                onUpdateStepsReminder = { enabled, mins ->
+                                                    stepsReminderEnabledPref = enabled
+                                                    stepsReminderMinutesPref = mins
+                                                    container.stepsReminderScheduler.setReminderConfig(enabled, mins)
                                                 }
                                             )
                                         }

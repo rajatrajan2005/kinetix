@@ -7,5 +7,11 @@
     <string name="nav_settings">Settings</string>
     <string name="water_channel_name">Hydration Reminders</string>
     <string name="water_channel_description">Scheduled water intake reminders with quick log actions</string>
+    <string name="steps_channel_name">Step Goal Reminders</string>
+    <string name="steps_channel_description">Evening reminder when daily step goal is not yet complete</string>
     <string name="media_listener_label">Kinetix Media Controls</string>
+    <string name="steps_widget_name">Activity Steps</string>
+    <string name="steps_widget_description">Live Apple-style daily step counter ring, goal progress, distance, and interactive water intake</string>
+    <string name="water_widget_name">Hydration Water</string>
+    <string name="water_widget_description">Interactive Apple-style water intake ring, remaining goal, encouraging prompts, and one-tap logging</string>
 </resources>

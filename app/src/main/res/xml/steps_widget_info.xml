@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/steps_widget_description"
+    android:initialLayout="@layout/steps_widget_initial"
+    android:maxResizeWidth="640dp"
+    android:maxResizeHeight="560dp"
+    android:minWidth="110dp"
+    android:minHeight="110dp"
+    android:minResizeWidth="48dp"
+    android:minResizeHeight="48dp"
+    android:previewLayout="@layout/steps_widget_initial"
+    android:resizeMode="horizontal|vertical"
+    android:targetCellWidth="2"
+    android:targetCellHeight="2"
+    android:updatePeriodMillis="1800000"
+    android:widgetCategory="home_screen" />

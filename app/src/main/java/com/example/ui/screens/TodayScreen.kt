@@ -94,8 +94,12 @@ import com.example.ui.components.LocalPhotoImage
 import com.example.ui.components.MacroProgressRow
 import com.example.ui.components.PrimaryButton
 import com.example.ui.components.SegmentedControl
+import com.example.ui.components.SleepScheduleBottomSheet
 import com.example.ui.components.StatChip
 import com.example.ui.components.applePressScale
+import com.example.ui.components.formatSleepDuration
+import com.example.ui.components.formatTime12h
+import com.example.ui.components.hydrationCutoffMinutes
 import com.example.ui.theme.KinetixTokens
 import com.example.ui.theme.LocalHapticsEnabled
 import com.example.ui.theme.LocalRingColors
@@ -112,6 +116,9 @@ fun TodayScreen(
     onLogWater: (Int) -> Unit,
     onMarkWakeUpNow: () -> Unit,
     onSetWakeTime: (Int, Int) -> Unit,
+    onSetSleepSchedule: (Int, Int) -> Unit = { wakeMins, _ ->
+        onSetWakeTime(wakeMins / 60, wakeMins % 60)
+    },
     onRequestExactAlarmSettings: () -> Unit,
     onStartStepListener: () -> Unit,
     onRefreshPermissions: () -> Unit,
@@ -536,43 +543,87 @@ fun TodayScreen(
                         }
                     }
 
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Spacer(Modifier.height(12.dp))
+                    val wakeLabel = formatTime12h(wakeMins)
+                    val bedLabel = formatTime12h(bedMins)
+                    val cutoffLabel = formatTime12h(hydrationCutoffMinutes(bedMins))
+                    val sleepDurLabel = formatSleepDuration(wakeMins, bedMins)
+
+                    Surface(
+                        onClick = { showWakeOverrideDialog = true },
+                        shape = KinetixTokens.Radius.NestedShape,
+                        color = KinetixTokens.Colors.Surface2,
+                        border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("sleep_schedule_strip")
                     ) {
-                        val wakeStr = "%02d:%02d".format(wakeMins / 60, wakeMins % 60)
-                        val cutoffMins = (bedMins - 150 + 1440) % 1440
-                        val cutoffStr = "%02d:%02d".format(cutoffMins / 60, cutoffMins % 60)
-                        Text(
-                            text = "Window $wakeStr → $cutoffStr",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = KinetixTokens.Colors.TextSecondary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(
-                                onClick = onMarkWakeUpNow,
-                                modifier = Modifier.testTag("im_up_btn")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.WbSunny,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = KinetixTokens.Colors.TextSecondary
+                                Text(
+                                    text = "Awake $wakeLabel · Bed $bedLabel",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = KinetixTokens.Colors.TextPrimary
                                 )
-                                Spacer(Modifier.width(4.dp))
-                                Text("I'm up", color = KinetixTokens.Colors.TextPrimary)
+                                Text(
+                                    text = "$sleepDurLabel sleep · Reminders stop $cutoffLabel",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = KinetixTokens.Colors.TextSecondary
+                                )
                             }
-                            TextButton(onClick = { showWakeOverrideDialog = true }) {
-                                Text("Wake", color = KinetixTokens.Colors.Accent)
+                            Spacer(Modifier.width(8.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Surface(
+                                    onClick = onMarkWakeUpNow,
+                                    shape = KinetixTokens.Radius.PillShape,
+                                    color = KinetixTokens.Colors.Surface3,
+                                    modifier = Modifier
+                                        .height(34.dp)
+                                        .testTag("im_up_btn")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.WbSunny,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp),
+                                            tint = KinetixTokens.Colors.TextPrimary
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            text = "I'm up",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = KinetixTokens.Colors.TextPrimary
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "Edit",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = KinetixTokens.Colors.Accent,
+                                    modifier = Modifier.padding(horizontal = 6.dp)
+                                )
                             }
                         }
                     }
 
                     if (state.upcomingWaterSlots.isNotEmpty()) {
-                        val formatter = remember { DateTimeFormatter.ofPattern("HH:mm") }
+                        Spacer(Modifier.height(8.dp))
+                        val formatter = remember { DateTimeFormatter.ofPattern("h:mm a") }
                         val slotPreview = state.upcomingWaterSlots.take(3).joinToString(" · ") { slot ->
                             val t = WaterScheduleCalculator.formatTime(slot.triggerEpochMs).format(formatter)
                             val tag = if (slot.isCatchUp) " catch-up" else ""
@@ -787,49 +838,15 @@ fun TodayScreen(
     }
 
     if (showWakeOverrideDialog) {
-        var hourInput by remember { mutableStateOf((state.profile.wakeTimeMinutes / 60).toString()) }
-        var minInput by remember { mutableStateOf((state.profile.wakeTimeMinutes % 60).toString()) }
-        AlertDialog(
-            onDismissRequest = { showWakeOverrideDialog = false },
-            containerColor = KinetixTokens.Colors.Surface,
-            titleContentColor = KinetixTokens.Colors.TextPrimary,
-            textContentColor = KinetixTokens.Colors.TextSecondary,
-            title = { Text("Override Wake Time") },
-            text = {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = hourInput,
-                        onValueChange = { hourInput = it.filter(Char::isDigit).take(2) },
-                        label = { Text("Hour (0–23)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = minInput,
-                        onValueChange = { minInput = it.filter(Char::isDigit).take(2) },
-                        label = { Text("Minute") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+        val activeWake = state.waterSchedule?.wakeMinutes ?: state.profile.wakeTimeMinutes
+        val activeBed = state.waterSchedule?.bedMinutes ?: state.profile.bedTimeMinutes
+        SleepScheduleBottomSheet(
+            initialWakeMinutes = activeWake,
+            initialBedMinutes = activeBed,
+            onSave = { wakeMins, bedMins ->
+                onSetSleepSchedule(wakeMins, bedMins)
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val h = (hourInput.toIntOrNull() ?: 7).coerceIn(0, 23)
-                        val m = (minInput.toIntOrNull() ?: 0).coerceIn(0, 59)
-                        onSetWakeTime(h, m)
-                        showWakeOverrideDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = KinetixTokens.Colors.Accent,
-                        contentColor = KinetixTokens.Colors.TextPrimary
-                    )
-                ) { Text("Update Schedule") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showWakeOverrideDialog = false }) { Text("Cancel") }
-            }
+            onDismiss = { showWakeOverrideDialog = false }
         )
     }
 

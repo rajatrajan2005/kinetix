@@ -93,7 +93,8 @@ data class UserProfileEntity(
     val hapticsEnabled: Int = 1,
     val reduceMotionEnabled: Int = 0,
     val customKcalTarget: Int = 0,
-    val customProteinTargetG: Int = 0
+    val customProteinTargetG: Int = 0,
+    val dietaryPreference: String = "AUTO"
 )
 
 @Immutable
@@ -254,6 +255,28 @@ data class FoodLogEntity(
     val fatG: Double,
     val mealSlot: String,
     val loggedAtEpochMs: Long
+)
+
+@Immutable
+@Entity(
+    tableName = "everyday_diet_items",
+    indices = [Index(value = ["sortOrder"])]
+)
+data class EverydayDietItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val foodKey: String,
+    val foodName: String,
+    val mealSlot: String,
+    val grams: Double,
+    val kcal: Int,
+    val proteinG: Double,
+    val carbsG: Double,
+    val fatG: Double,
+    val servingSizeG: Double = 100.0,
+    val servingLabel: String = "",
+    val isLocked: Boolean = false,
+    val sortOrder: Int = 0,
+    val updatedAtEpochMs: Long = 0L
 )
 
 @Immutable

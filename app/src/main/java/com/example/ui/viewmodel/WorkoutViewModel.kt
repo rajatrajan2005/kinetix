@@ -331,7 +331,9 @@ class WorkoutViewModel(
                         ?: overload?.takeIf { it.shouldIncrease }?.suggestedWeightKg
                         ?: matchingPrev?.weightKg
                         ?: 20.0
-                    val fallbackRest = if (profile.defaultRestSeconds > 0) profile.defaultRestSeconds else rx.restSeconds
+                    val overrideRest = editMeta.overridesMap[stub.id]?.defaultRestSeconds?.takeIf { it > 0 }
+                    val fallbackRest = overrideRest
+                        ?: if (profile.defaultRestSeconds > 0) profile.defaultRestSeconds else rx.restSeconds
                     val cfg = customState.configs[stub.id] ?: ExerciseSessionConfig(
                         targetSets = if (stub.targetSets > 0) stub.targetSets else rx.sets,
                         repMin = if (stub.repMin > 0) stub.repMin else rx.repMin,
@@ -484,6 +486,36 @@ class WorkoutViewModel(
 
     fun updateExerciseSessionConfig(exerciseId: String, config: ExerciseSessionConfig) {
         sessionConfigsFlow.value = sessionConfigsFlow.value + (exerciseId to config)
+    }
+
+    fun saveExerciseSessionConfig(
+        exerciseId: String,
+        config: ExerciseSessionConfig,
+        persistAsDefault: Boolean,
+        restartRunningTimer: Boolean = false
+    ) {
+        val cleanConfig = config.copy(restSeconds = config.restSeconds.coerceIn(5, 600))
+        sessionConfigsFlow.value = sessionConfigsFlow.value + (exerciseId to cleanConfig)
+        if (persistAsDefault) {
+            val splitExId = uiState.value.activeBlocks
+                .firstOrNull { it.exerciseId == exerciseId }
+                ?.splitExerciseId
+            viewModelScope.launch {
+                workoutRepository.updateExerciseSessionDefaults(
+                    exerciseId = exerciseId,
+                    splitExerciseId = splitExId,
+                    targetSets = cleanConfig.targetSets,
+                    repMin = cleanConfig.repMin,
+                    repMax = cleanConfig.repMax,
+                    restSeconds = cleanConfig.restSeconds,
+                    notes = cleanConfig.note
+                )
+            }
+        }
+        val timer = restTimerFlow.value
+        if (restartRunningTimer && (timer.isRunning || timer.isPaused || timer.remainingSeconds > 0)) {
+            startRestTimer(cleanConfig.restSeconds)
+        }
     }
 
     fun skipExerciseForToday(exerciseId: String) {

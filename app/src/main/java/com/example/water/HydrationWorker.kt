@@ -27,6 +27,8 @@ class HydrationWorker(
         } else {
             container.waterRepository.rescheduleFromCurrentState()
         }
+        com.example.water.widget.WaterWidgetUpdater.pushUpdate(applicationContext)
+        com.example.steps.widget.StepsWidgetUpdater.pushUpdate(applicationContext)
         return Result.success()
     }
 

@@ -485,6 +485,7 @@ class WorkoutRepository(
         restSeconds: Int
     ) {
         val existing = splitDao.getSplitExerciseById(splitExerciseId) ?: return
+        val cleanRest = if (restSeconds <= 0) 0 else restSeconds.coerceIn(5, 600)
         splitDao.updateSplitExercise(
             existing.copy(
                 exerciseName = name.trim().ifBlank { existing.exerciseName },
@@ -493,9 +494,87 @@ class WorkoutRepository(
                 secondaryMusclesCsv = secondaryMusclesCsv.trim(),
                 equipment = equipment.trim(),
                 notes = notes.trim(),
-                restSeconds = restSeconds.coerceIn(0, 600)
+                restSeconds = cleanRest
             )
         )
+        if (cleanRest > 0) {
+            upsertRestOverrideIfBuiltIn(existing.exerciseId, cleanRest)
+        }
+    }
+
+    suspend fun updateExerciseSessionDefaults(
+        exerciseId: String,
+        splitExerciseId: Long?,
+        targetSets: Int? = null,
+        repMin: Int? = null,
+        repMax: Int? = null,
+        restSeconds: Int? = null,
+        notes: String? = null
+    ) {
+        val cleanRest = restSeconds?.coerceIn(5, 600)
+        if (splitExerciseId != null) {
+            val existing = splitDao.getSplitExerciseById(splitExerciseId)
+            if (existing != null) {
+                splitDao.updateSplitExercise(
+                    existing.copy(
+                        targetSets = targetSets?.coerceIn(1, 12) ?: existing.targetSets,
+                        repMin = repMin?.coerceIn(1, 40) ?: existing.repMin,
+                        repMax = repMax?.coerceIn(1, 40) ?: existing.repMax,
+                        restSeconds = cleanRest ?: existing.restSeconds,
+                        notes = notes?.trim() ?: existing.notes
+                    )
+                )
+            }
+        } else {
+            val matching = splitDao.getAllSplitExercisesOnce().filter { it.exerciseId == exerciseId }
+            if (matching.isNotEmpty()) {
+                splitDao.updateSplitExercises(
+                    matching.map { existing ->
+                        existing.copy(
+                            targetSets = targetSets?.coerceIn(1, 12) ?: existing.targetSets,
+                            repMin = repMin?.coerceIn(1, 40) ?: existing.repMin,
+                            repMax = repMax?.coerceIn(1, 40) ?: existing.repMax,
+                            restSeconds = cleanRest ?: existing.restSeconds,
+                            notes = notes?.trim() ?: existing.notes
+                        )
+                    }
+                )
+            }
+        }
+        if (cleanRest != null) {
+            upsertRestOverrideIfBuiltIn(exerciseId, cleanRest)
+        }
+    }
+
+    private suspend fun upsertRestOverrideIfBuiltIn(exerciseId: String, restSeconds: Int) {
+        val cleanRest = restSeconds.coerceIn(5, 600)
+        val existingOverride = exerciseDao.getOverrideById(exerciseId)
+        if (existingOverride != null) {
+            exerciseDao.upsertOverride(
+                existingOverride.copy(
+                    defaultRestSeconds = cleanRest,
+                    updatedAtEpochMs = System.currentTimeMillis()
+                )
+            )
+            return
+        }
+        val base = exerciseDao.getById(exerciseId) ?: return
+        if (base.isCustom == 0) {
+            exerciseDao.upsertOverride(
+                ExerciseOverrideEntity(
+                    exerciseId = exerciseId,
+                    name = base.name,
+                    muscleGroup = base.muscleGroup,
+                    muscleHead = base.muscleHead,
+                    secondaryMuscles = base.secondaryMuscles,
+                    equipment = base.equipment,
+                    mechanic = base.mechanic,
+                    instructions = base.instructions,
+                    defaultRestSeconds = cleanRest,
+                    updatedAtEpochMs = System.currentTimeMillis()
+                )
+            )
+        }
     }
 
     suspend fun linkSuperset(firstSplitExerciseId: Long, secondSplitExerciseId: Long) {

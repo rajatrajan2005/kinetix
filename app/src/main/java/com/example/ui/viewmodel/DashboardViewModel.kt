@@ -33,6 +33,7 @@ import com.example.domain.model.TrainingGoal
 import com.example.domain.model.WaterDoseSlot
 import com.example.steps.StepSensorManager
 import com.example.water.WaterAlarmScheduler
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -79,6 +80,7 @@ class DashboardViewModel(
     private val waterAlarmScheduler: WaterAlarmScheduler
 ) : ViewModel() {
 
+    private var stepListenerJob: Job? = null
     private val upcomingSlotsFlow = MutableStateFlow<List<WaterDoseSlot>>(emptyList())
     private val exactAlarmGrantedFlow = MutableStateFlow(waterAlarmScheduler.canScheduleExactAlarms())
 
@@ -186,7 +188,8 @@ class DashboardViewModel(
     }
 
     fun startForegroundStepListener() {
-        viewModelScope.launch {
+        if (stepListenerJob?.isActive == true) return
+        stepListenerJob = viewModelScope.launch {
             stepSensorManager.observeHardwareCounter().collect { counter ->
                 stepRepository.recordHardwareCounter(counter)
             }
@@ -227,6 +230,17 @@ class DashboardViewModel(
     fun setWakeTime(hour: Int, minute: Int) {
         viewModelScope.launch {
             waterRepository.setWakeTimeMinutes((hour * 60) + minute, manualOverride = true)
+            upcomingSlotsFlow.value = waterRepository.computeTodaySlots()
+        }
+    }
+
+    fun setSleepSchedule(wakeMinutes: Int, bedMinutes: Int) {
+        viewModelScope.launch {
+            waterRepository.setSleepSchedule(
+                wakeMinutes = wakeMinutes,
+                bedMinutes = bedMinutes,
+                manualOverride = true
+            )
             upcomingSlotsFlow.value = waterRepository.computeTodaySlots()
         }
     }

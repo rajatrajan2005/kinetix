@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
@@ -62,6 +63,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.local.entity.FoodItemCacheEntity
 import com.example.data.local.entity.FoodLogEntity
+import com.example.domain.calculator.DietaryPreferenceOverride
 import com.example.domain.model.MealSlot
 import com.example.ui.components.AppleCollapsedNavBar
 import com.example.ui.components.AppleLargeTitleHeader
@@ -84,8 +86,9 @@ import kotlin.math.roundToInt
 
 private enum class NutritionTab(val label: String) {
     TODAY("Today"),
+    OPTIMIZER("Optimize"),
     SEARCH("Search"),
-    MY_FOODS("My Foods")
+    MY_FOODS("Saved")
 }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
@@ -116,7 +119,17 @@ fun NutritionScreen(
     ) -> Unit,
     onDeleteCustomFood: (String) -> Unit,
     onUpdateLog: (FoodLogEntity) -> Unit,
-    onDeleteLog: (Long) -> Unit
+    onDeleteLog: (Long) -> Unit,
+    onImportEverydayDietFromTodayOrLatest: () -> Unit = {},
+    onAddFoodToEverydayDiet: (FoodItemCacheEntity, Double, MealSlot) -> Unit = { _, _, _ -> },
+    onStepEverydayDietItem: (Long, Int) -> Unit = { _, _ -> },
+    onToggleEverydayDietItemLock: (Long) -> Unit = {},
+    onDeleteEverydayDietItem: (Long) -> Unit = {},
+    onSelectDietaryPreference: (DietaryPreferenceOverride) -> Unit = {},
+    onRunOptimize: () -> Unit = {},
+    onToggleSmartSwap: (String) -> Unit = {},
+    onApplyOptimizedDietToToday: (Boolean) -> Unit = {},
+    onDismissOptimizerStatus: () -> Unit = {}
 ) {
     val view = LocalView.current
     val hapticsEnabled = LocalHapticsEnabled.current
@@ -129,6 +142,8 @@ fun NutritionScreen(
     var foodToLog by remember { mutableStateOf<FoodItemCacheEntity?>(null) }
     var logToEdit by remember { mutableStateOf<FoodLogEntity?>(null) }
     var showCustomSheet by remember { mutableStateOf(false) }
+    var showOptimizerAddSheet by remember { mutableStateOf(false) }
+    var showApplyConfirmSheet by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -211,13 +226,7 @@ fun NutritionScreen(
                 SegmentedControl(
                     options = NutritionTab.entries,
                     selected = activeTab,
-                    labelFor = { tab ->
-                        when (tab) {
-                            NutritionTab.TODAY -> if (state.todayLogs.isNotEmpty()) "${tab.label} (${state.todayLogs.size})" else tab.label
-                            NutritionTab.SEARCH -> tab.label
-                            NutritionTab.MY_FOODS -> if (state.customFoods.isNotEmpty()) "${tab.label} (${state.customFoods.size})" else tab.label
-                        }
-                    },
+                    labelFor = { it.label },
                     onSelect = { activeTab = it },
                     tagPrefix = "nutrition_tab"
                 )
@@ -342,7 +351,81 @@ fun NutritionScreen(
                                 }
                             }
                         }
+
+                        item(key = "today_optimize_banner") {
+                            Card(
+                                contentPadding = 14.dp,
+                                onClick = {
+                                    if (state.optimizer.templateItems.isEmpty()) {
+                                        onImportEverydayDietFromTodayOrLatest()
+                                    }
+                                    activeTab = NutritionTab.OPTIMIZER
+                                },
+                                modifier = Modifier.testTag("today_optimize_shortcut_card")
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = KinetixTokens.Colors.Accent
+                                        )
+                                        Column {
+                                            Text(
+                                                text = "Optimize My Everyday Diet",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = KinetixTokens.Colors.TextPrimary
+                                            )
+                                            Text(
+                                                text = "Tune portions of these meals to hit ${state.targets.targetKcal} kcal & ${state.targets.proteinG}g protein",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = KinetixTokens.Colors.TextSecondary
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "Tune →",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = KinetixTokens.Colors.Accent
+                                    )
+                                }
+                            }
+                        }
                     }
+                }
+
+                NutritionTab.OPTIMIZER -> {
+                    dietOptimizerItems(
+                        optimizerState = state.optimizer,
+                        targets = state.targets,
+                        todayLogsCount = state.todayLogs.size,
+                        onImportTodayOrLatest = onImportEverydayDietFromTodayOrLatest,
+                        onOpenAddFoodPicker = { showOptimizerAddSheet = true },
+                        onOpenSearchTab = { activeTab = NutritionTab.SEARCH },
+                        onStepItem = onStepEverydayDietItem,
+                        onToggleLock = onToggleEverydayDietItemLock,
+                        onDeleteItem = onDeleteEverydayDietItem,
+                        onSelectDietaryPreference = onSelectDietaryPreference,
+                        onRunOptimize = onRunOptimize,
+                        onToggleSwap = onToggleSmartSwap,
+                        onRequestApplyToToday = {
+                            if (state.todayLogs.isNotEmpty()) {
+                                showApplyConfirmSheet = true
+                            } else {
+                                onApplyOptimizedDietToToday(false)
+                                activeTab = NutritionTab.TODAY
+                            }
+                        },
+                        onDismissStatus = onDismissOptimizerStatus
+                    )
                 }
 
                 NutritionTab.SEARCH -> {
@@ -397,7 +480,7 @@ fun NutritionScreen(
                     }
 
                     val displayedResults = if (state.query.isBlank()) {
-                        state.searchResults.take(10)
+                        state.searchResults.take(30)
                     } else {
                         state.searchResults
                     }
@@ -420,6 +503,16 @@ fun NutritionScreen(
                             }
                         }
                     } else {
+                        if (state.query.isBlank()) {
+                            item(key = "default_foods_header") {
+                                Text(
+                                    text = "DEFAULT INDIAN MEALS & CACHED FOODS",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = KinetixTokens.Colors.TextSecondary,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+                            }
+                        }
                         items(displayedResults, key = { it.barcodeOrKey }) { food ->
                             FoodCacheRowCard(
                                 food = food,
@@ -706,13 +799,39 @@ fun NutritionScreen(
     }
 
     foodToLog?.let { item ->
-        var gramsText by remember(item.barcodeOrKey) { mutableStateOf(item.servingSizeG.toInt().toString()) }
+        val baseServing = item.servingSizeG.coerceAtLeast(1.0)
+        var gramsText by remember(item.barcodeOrKey) { mutableStateOf(baseServing.roundToInt().toString()) }
+        val enteredGrams = gramsText.toDoubleOrNull()?.coerceAtLeast(1.0) ?: baseServing
+        val ratio = enteredGrams / 100.0
+        val previewKcal = (item.kcalPer100g * ratio).roundToInt()
+        val previewP = (item.proteinPer100g * ratio).roundToInt()
+        val previewC = (item.carbsPer100g * ratio).roundToInt()
+        val previewF = (item.fatPer100g * ratio).roundToInt()
         BottomSheet(
             title = item.name,
-            subtitle = "${item.kcalPer100g.toInt()} kcal / 100g · P ${item.proteinPer100g.toInt()}g",
+            subtitle = "${item.kcalPer100g.toInt()} kcal / 100g · P ${item.proteinPer100g.toInt()}g · C ${item.carbsPer100g.toInt()}g · F ${item.fatPer100g.toInt()}g",
             onDismiss = { foodToLog = null }
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(0.5, 1.0, 1.5, 2.0, 3.0).forEach { mult ->
+                        val gVal = (baseServing * mult).roundToInt().coerceAtLeast(1)
+                        val multLabel = if (mult % 1.0 == 0.0) "${mult.toInt()}×" else "${mult}×"
+                        val chipSelected = gramsText.toIntOrNull() == gVal
+                        FilterChip(
+                            selected = chipSelected,
+                            onClick = { gramsText = gVal.toString() },
+                            label = { Text("$multLabel (${gVal}g)") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = KinetixTokens.Colors.AccentSoft,
+                                selectedLabelColor = KinetixTokens.Colors.Accent
+                            )
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = gramsText,
                     onValueChange = { gramsText = it.filter { c -> c.isDigit() || c == '.' } },
@@ -721,10 +840,15 @@ fun NutritionScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                Text(
+                    text = "For ${enteredGrams.roundToInt()}g: $previewKcal kcal · P ${previewP}g · C ${previewC}g · F ${previewF}g",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = KinetixTokens.Colors.Accent
+                )
                 PrimaryButton(
                     text = "Log ${selectedSlot.label}",
                     onClick = {
-                        val g = gramsText.toDoubleOrNull()?.coerceAtLeast(1.0) ?: 100.0
+                        val g = gramsText.toDoubleOrNull()?.coerceAtLeast(1.0) ?: baseServing
                         onLogFood(item, g, selectedSlot)
                         foodToLog = null
                         activeTab = NutritionTab.TODAY
@@ -900,6 +1024,33 @@ fun NutritionScreen(
                 Spacer(Modifier.height(12.dp))
             }
         }
+    }
+
+    if (showOptimizerAddSheet) {
+        OptimizerAddFoodBottomSheet(
+            foods = state.optimizer.catalogFoods.ifEmpty {
+                (state.customFoods + state.recentFoods + state.searchResults).distinctBy { it.barcodeOrKey }
+            },
+            onAddFood = onAddFoodToEverydayDiet,
+            onDismiss = { showOptimizerAddSheet = false }
+        )
+    }
+
+    if (showApplyConfirmSheet) {
+        ApplyOptimizedDietBottomSheet(
+            todayCount = state.todayLogs.size,
+            onReplaceToday = {
+                onApplyOptimizedDietToToday(true)
+                showApplyConfirmSheet = false
+                activeTab = NutritionTab.TODAY
+            },
+            onAppendToday = {
+                onApplyOptimizedDietToToday(false)
+                showApplyConfirmSheet = false
+                activeTab = NutritionTab.TODAY
+            },
+            onDismiss = { showApplyConfirmSheet = false }
+        )
     }
 }
 

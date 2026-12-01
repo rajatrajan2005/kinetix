@@ -57,7 +57,8 @@ class ExampleRobolectricTest {
                 KinetixDatabase.MIGRATION_1_2,
                 KinetixDatabase.MIGRATION_2_3,
                 KinetixDatabase.MIGRATION_3_4,
-                KinetixDatabase.MIGRATION_4_5
+                KinetixDatabase.MIGRATION_4_5,
+                KinetixDatabase.MIGRATION_5_6
             )
             .allowMainThreadQueries()
             .build()
@@ -537,5 +538,399 @@ class ExampleRobolectricTest {
         assertEquals(1, saved.reduceMotionEnabled)
         assertEquals(2450, saved.customKcalTarget)
         assertEquals(190, saved.customProteinTargetG)
+    }
+
+    @Test
+    fun `steps widget ring renderer stays within RemoteViews memory bounds and snapshot computes metrics`() = runTest {
+        val ringZero = com.example.steps.widget.StepsWidgetRingRenderer.renderRingBitmap(
+            progress = 0f,
+            baseColorArgb = android.graphics.Color.parseColor("#30D158"),
+            sizePx = 180
+        )
+        val ringOver = com.example.steps.widget.StepsWidgetRingRenderer.renderRingBitmap(
+            progress = 1.35f,
+            baseColorArgb = android.graphics.Color.parseColor("#30D158"),
+            sizePx = 999 // coerced <= 240px for RemoteViews binder safety
+        )
+        assertEquals(180, ringZero.width)
+        assertEquals(180, ringZero.height)
+        assertEquals(240, ringOver.width)
+        assertEquals(240, ringOver.height)
+        assertTrue(ringOver.allocationByteCount <= 240 * 240 * 4)
+
+        val today = java.time.LocalDate.now().toEpochDay()
+        db.stepDao().upsertStepRecord(
+            com.example.data.local.entity.StepRecordEntity(
+                dateEpochDay = today,
+                stepsToday = 6_500L,
+                lastHardwareCounter = 12_500L,
+                hardwareOffset = 6_000L,
+                updatedAtEpochMs = System.currentTimeMillis()
+            )
+        )
+        val recent = db.stepDao().getRecentStepsOnce()
+        assertEquals(1, recent.size)
+        assertEquals(6_500L, recent.first().stepsToday)
+
+        val snapshot = com.example.steps.widget.StepsWidgetSnapshot(
+            stepsToday = 6_500L,
+            stepGoal = 10_000,
+            ringColor = com.example.ui.theme.AppleRingColor.EMERALD,
+            hasActivityPermission = true,
+            isSensorAvailable = true,
+            recentDays = emptyList(),
+            updatedLabel = "10:15"
+        )
+        assertEquals(65, snapshot.percentComplete)
+        assertEquals(3_500L, snapshot.remainingSteps)
+        assertEquals(4.94, snapshot.distanceKm, 0.01)
+        assertEquals(260, snapshot.activeKcal)
+    }
+
+    @Test
+    fun `sleep schedule formatting and water repository schedule sync work cleanly`() = runTest {
+        assertEquals("7:00 AM", com.example.ui.components.formatTime12h(7 * 60))
+        assertEquals("11:00 PM", com.example.ui.components.formatTime12h(23 * 60))
+        assertEquals("8:30 PM", com.example.ui.components.formatTime12h(com.example.ui.components.hydrationCutoffMinutes(23 * 60)))
+        assertEquals("8h", com.example.ui.components.formatSleepDuration(7 * 60, 23 * 60))
+        assertEquals("7h 30m", com.example.ui.components.formatSleepDuration(7 * 60 + 30, 0))
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val waterRepo = com.example.data.repository.WaterRepository(
+            waterDao = db.waterDao(),
+            userProfileDao = db.userProfileDao(),
+            alarmScheduler = com.example.water.WaterAlarmScheduler(context)
+        )
+        db.userProfileDao().upsertProfile(UserProfileEntity(wakeTimeMinutes = 7 * 60, bedTimeMinutes = 23 * 60))
+        waterRepo.onFirstAppOpenToday()
+
+        waterRepo.setSleepSchedule(wakeMinutes = 8 * 60 + 15, bedMinutes = 22 * 60 + 45)
+        val today = java.time.LocalDate.now().toEpochDay()
+        val state = waterRepo.getScheduleStateOnce(today)!!
+        assertEquals(8 * 60 + 15, state.wakeMinutes)
+        assertEquals(22 * 60 + 45, state.bedMinutes)
+
+        // Updating profile from Settings and rescheduling with useProfileTimes=true propagates immediately
+        val updatedProfile = db.userProfileDao().getProfile()!!.copy(wakeTimeMinutes = 6 * 60 + 30, bedTimeMinutes = 22 * 60)
+        db.userProfileDao().upsertProfile(updatedProfile)
+        waterRepo.rescheduleFromCurrentState(useProfileTimes = true)
+        val synced = waterRepo.getScheduleStateOnce(today)!!
+        assertEquals(6 * 60 + 30, synced.wakeMinutes)
+        assertEquals(22 * 60, synced.bedMinutes)
+    }
+
+    @Test
+    fun `default indian meals seed cleanly and search offline without overwriting usage history`() = runTest {
+        val repo = NutritionRepository(
+            nutritionDao = db.nutritionDao(),
+            userProfileDao = db.userProfileDao(),
+            offClient = OpenFoodFactsClient()
+        )
+        repo.ensureDefaultIndianFoodsSeeded()
+
+        val allCached = repo.observeCachedFoods("").first()
+        assertTrue("Expected at least 20 Indian staples, got ${allCached.size}", allCached.size >= 20)
+
+        val rotiMatches = repo.observeCachedFoods("roti").first()
+        assertTrue(rotiMatches.any { it.name.contains("Roti", ignoreCase = true) })
+        val dalMatches = repo.observeCachedFoods("dal").first()
+        assertTrue(dalMatches.any { it.name.contains("Dal", ignoreCase = true) })
+
+        val roti = rotiMatches.first()
+        repo.logFood(roti, grams = 80.0, mealSlot = MealSlot.DINNER, epochDay = 20520L)
+        val loggedTimestamp = repo.observeCachedFoods("roti").first().first { it.barcodeOrKey == roti.barcodeOrKey }.lastUsedAtEpochMs
+        assertTrue(loggedTimestamp > 0L)
+
+        // Re-running seed should keep lastUsedAtEpochMs intact
+        repo.ensureDefaultIndianFoodsSeeded()
+        val afterReseed = repo.observeCachedFoods("roti").first().first { it.barcodeOrKey == roti.barcodeOrKey }.lastUsedAtEpochMs
+        assertEquals(loggedTimestamp, afterReseed)
+    }
+
+    @Test
+    fun `exercise rest timer override persists down to 5s across split and built-in overrides`() = runTest {
+        val repo = WorkoutRepository(
+            exerciseDao = db.exerciseDao(),
+            splitDao = db.splitDao(),
+            workoutDao = db.workoutDao()
+        )
+        repo.ensureStarterSplitIfEmpty()
+        val firstDay = repo.observeSplitDays().first().first { !it.isRestDay }
+        val firstEx = db.splitDao().getExercisesForDay(firstDay.id).first()
+
+        // Reduce rest timer (e.g. down to 10s) and verify persistence in both split_exercises and exercise_overrides
+        repo.updateExerciseSessionDefaults(
+            exerciseId = firstEx.exerciseId,
+            splitExerciseId = firstEx.id,
+            targetSets = 4,
+            repMin = 8,
+            repMax = 10,
+            restSeconds = 10,
+            notes = "Fast pace"
+        )
+        val updatedSplitEx = db.splitDao().getSplitExerciseById(firstEx.id)!!
+        assertEquals(10, updatedSplitEx.restSeconds)
+        assertEquals(4, updatedSplitEx.targetSets)
+        assertEquals("Fast pace", updatedSplitEx.notes)
+
+        val override = db.exerciseDao().getOverrideById(firstEx.exerciseId)
+        assertNotNull(override)
+        assertEquals(10, override!!.defaultRestSeconds)
+    }
+
+    @Test
+    fun `steps reminder notifies only when enabled and goal is incomplete`() {
+        val today = 20530L
+        assertTrue(
+            com.example.steps.StepsReminderScheduler.shouldNotifyForSteps(
+                enabled = true,
+                stepsToday = 4_200L,
+                stepGoal = 9_000,
+                lastNotifiedDay = -1L,
+                todayEpochDay = today
+            )
+        )
+        assertFalse(
+            com.example.steps.StepsReminderScheduler.shouldNotifyForSteps(
+                enabled = true,
+                stepsToday = 9_000L,
+                stepGoal = 9_000,
+                lastNotifiedDay = -1L,
+                todayEpochDay = today
+            )
+        )
+        assertFalse(
+            com.example.steps.StepsReminderScheduler.shouldNotifyForSteps(
+                enabled = false,
+                stepsToday = 2_000L,
+                stepGoal = 9_000,
+                lastNotifiedDay = -1L,
+                todayEpochDay = today
+            )
+        )
+        assertFalse(
+            com.example.steps.StepsReminderScheduler.shouldNotifyForSteps(
+                enabled = true,
+                stepsToday = 2_000L,
+                stepGoal = 9_000,
+                lastNotifiedDay = today,
+                todayEpochDay = today
+            )
+        )
+
+        val zone = java.time.ZoneId.of("UTC")
+        val now = java.time.ZonedDateTime.of(2026, 6, 1, 18, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val sameDayTrigger = com.example.steps.StepsReminderScheduler.computeNextTriggerEpochMs(
+            minutesOfDay = 20 * 60 + 30,
+            nowMs = now,
+            zoneId = zone
+        )
+        val expectedSameDay = java.time.ZonedDateTime.of(2026, 6, 1, 20, 30, 0, 0, zone).toInstant().toEpochMilli()
+        assertEquals(expectedSameDay, sameDayTrigger)
+
+        val laterNow = java.time.ZonedDateTime.of(2026, 6, 1, 21, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val nextDayTrigger = com.example.steps.StepsReminderScheduler.computeNextTriggerEpochMs(
+            minutesOfDay = 20 * 60 + 30,
+            nowMs = laterNow,
+            zoneId = zone
+        )
+        val expectedNextDay = java.time.ZonedDateTime.of(2026, 6, 2, 20, 30, 0, 0, zone).toInstant().toEpochMilli()
+        assertEquals(expectedNextDay, nextDayTrigger)
+    }
+
+    @Test
+    fun `water widget snapshot computes drank, remaining, encouragement, and logs interactively`() = runTest {
+        val emptySnapshot = com.example.water.widget.WaterWidgetSnapshot(
+            consumedMl = 0,
+            targetMl = 2_400,
+            ringColor = com.example.ui.theme.AppleRingColor.CYAN,
+            nextReminderEpochMs = null,
+            nextReminderAmountMl = 0,
+            updatedLabel = "08:00"
+        )
+        assertEquals(0, emptySnapshot.percentComplete)
+        assertEquals(2_400, emptySnapshot.remainingMl)
+        assertTrue(emptySnapshot.encouragementMessage().contains("first glass", ignoreCase = true))
+
+        val midSnapshot = emptySnapshot.copy(consumedMl = 1_300)
+        assertEquals(54, midSnapshot.percentComplete)
+        assertEquals(1_100, midSnapshot.remainingMl)
+        assertTrue(midSnapshot.encouragementMessage().contains("Halfway", ignoreCase = true))
+
+        val doneSnapshot = emptySnapshot.copy(consumedMl = 2_500)
+        assertEquals(104, doneSnapshot.percentComplete)
+        assertEquals(0, doneSnapshot.remainingMl)
+        assertTrue(doneSnapshot.encouragementMessage().contains("goal hit", ignoreCase = true))
+
+        val waterRing = com.example.steps.widget.StepsWidgetRingRenderer.renderRingBitmap(
+            progress = midSnapshot.progress,
+            baseColorArgb = android.graphics.Color.parseColor("#1EEAEF"),
+            sizePx = 180
+        )
+        assertEquals(180, waterRing.width)
+        assertEquals(180, waterRing.height)
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        var callbackInvoked = false
+        val waterRepo = com.example.data.repository.WaterRepository(
+            waterDao = db.waterDao(),
+            userProfileDao = db.userProfileDao(),
+            alarmScheduler = com.example.water.WaterAlarmScheduler(context),
+            onWaterChanged = { callbackInvoked = true }
+        )
+        waterRepo.logWater(250, source = "widget")
+        waterRepo.logWater(500, source = "widget")
+        val today = java.time.LocalDate.now().toEpochDay()
+        val total = db.waterDao().getTotalWaterForDayOnce(today)
+        assertEquals(750, total)
+        assertTrue(callbackInvoked)
+    }
+
+    @Test
+    fun `widget data loaders emit reactive updates and water repository triggers sync on all mutations`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        var changeCount = 0
+        val waterRepo = com.example.data.repository.WaterRepository(
+            waterDao = db.waterDao(),
+            userProfileDao = db.userProfileDao(),
+            alarmScheduler = com.example.water.WaterAlarmScheduler(context),
+            onWaterChanged = { changeCount++ }
+        )
+
+        waterRepo.logWater(250, source = "app_quick_tap")
+        assertEquals(1, changeCount)
+
+        val today = java.time.LocalDate.now().toEpochDay()
+        val logs = db.waterDao().observeWaterLogsForDay(today).first()
+        assertEquals(1, logs.size)
+
+        waterRepo.snoozeMinutes(15, 250)
+        assertEquals(2, changeCount)
+
+        waterRepo.rescheduleFromCurrentState()
+        assertEquals(3, changeCount)
+
+        waterRepo.deleteWaterLog(logs.first().id)
+        assertEquals(4, changeCount)
+
+        // Verify reactive widget snapshot loaders reflect Room writes via AppContainer
+        val container = com.example.di.AppContainer.get(context)
+        val initialWater = com.example.water.widget.WaterWidgetDataLoader
+            .observeSnapshot(context, today)
+            .first()
+        container.database.waterDao().insertWaterLog(
+            com.example.data.local.entity.WaterLogEntity(
+                dateEpochDay = today,
+                amountMl = 300,
+                loggedAtEpochMs = System.currentTimeMillis(),
+                source = "test"
+            )
+        )
+        val updatedWater = com.example.water.widget.WaterWidgetDataLoader
+            .observeSnapshot(context, today)
+            .first()
+        assertEquals(initialWater.consumedMl + 300, updatedWater.consumedMl)
+
+        val stepsTarget = 11_000
+        val currentProfile = container.userProfileRepository.getProfileOnce()
+        container.database.userProfileDao().upsertProfile(currentProfile.copy(stepGoal = stepsTarget))
+        val updatedSteps = com.example.steps.widget.StepsWidgetDataLoader
+            .observeSnapshot(context, today)
+            .first()
+        assertEquals(stepsTarget, updatedSteps.stepGoal)
+    }
+
+    @Test
+    fun `diet optimizer imports logged everyday diet, adjusts portions first, respects locks and dietary rule, and applies to today`() = runTest {
+        val repo = NutritionRepository(
+            nutritionDao = db.nutritionDao(),
+            userProfileDao = db.userProfileDao(),
+            offClient = OpenFoodFactsClient()
+        )
+        repo.ensureDefaultIndianFoodsSeeded()
+
+        val day = 20540L
+        val roti = repo.observeCachedFoods("Whole Wheat Roti").first().first()
+        val dal = repo.observeCachedFoods("Toor Dal").first().first()
+        val eggs = repo.observeCachedFoods("Boiled Whole Eggs").first().first()
+
+        // Log user's everyday baseline: 4 rotis (160g), 2 bowls dal (300g), 5 eggs (250g), 1 whey shake (custom total)
+        repo.logFood(roti, grams = 160.0, mealSlot = MealSlot.LUNCH, epochDay = day)
+        repo.logFood(dal, grams = 300.0, mealSlot = MealSlot.LUNCH, epochDay = day)
+        repo.logFood(eggs, grams = 250.0, mealSlot = MealSlot.BREAKFAST, epochDay = day)
+        repo.addCustomMealTotalAndLog(
+            name = "Whey Protein Shake",
+            totalKcal = 130.0,
+            totalProteinG = 25.0,
+            totalCarbsG = 3.0,
+            totalFatG = 1.5,
+            mealSlot = MealSlot.SNACK,
+            epochDay = day
+        )
+
+        val importedCount = repo.importEverydayDietFromDay(day)
+        assertEquals(4, importedCount)
+
+        val template = repo.observeEverydayDietItems().first()
+        assertEquals(4, template.size)
+        // Eggs + vegetarian items (no meat) -> Eggetarian inferred automatically
+        assertEquals(
+            com.example.domain.calculator.ResolvedDietaryMode.EGGETARIAN,
+            com.example.domain.calculator.DietOptimizerEngine.inferDietaryMode(template)
+        )
+
+        // Lock Dal item so optimizer keeps it untouched
+        val dalItem = template.first { it.foodName.contains("Toor Dal") }
+        repo.toggleEverydayDietItemLock(dalItem.id)
+        val lockedTemplate = repo.observeEverydayDietItems().first()
+        assertTrue(lockedTemplate.first { it.id == dalItem.id }.isLocked)
+
+        // Optimize for a cut/high-protein target (1600 kcal, 140g protein)
+        val cutTargets = com.example.domain.model.MacroTargets(
+            bmrKcal = 1750,
+            tdeeKcal = 2400,
+            targetKcal = 1600,
+            proteinG = 140,
+            fatG = 45,
+            carbsG = 158
+        )
+        val plan = com.example.domain.calculator.DietOptimizerEngine.optimize(
+            items = lockedTemplate,
+            targets = cutTargets,
+            preferenceOverride = com.example.domain.calculator.DietaryPreferenceOverride.AUTO
+        )
+        assertNotNull(plan)
+        val dalAdj = plan!!.adjustments.first { it.itemId == dalItem.id }
+        assertEquals(dalItem.grams, dalAdj.optimizedGrams, 0.01)
+
+        // Override dietary preference to VEG and verify no egg/chicken swaps appear
+        repo.setDietaryPreference(com.example.domain.calculator.DietaryPreferenceOverride.VEG)
+        assertEquals(
+            com.example.domain.calculator.DietaryPreferenceOverride.VEG,
+            repo.observeDietaryPreference().first()
+        )
+        val vegPlan = com.example.domain.calculator.DietOptimizerEngine.optimize(
+            items = lockedTemplate,
+            targets = cutTargets,
+            preferenceOverride = com.example.domain.calculator.DietaryPreferenceOverride.VEG
+        )!!
+        assertTrue(
+            vegPlan.smartSwaps.all {
+                com.example.domain.calculator.ResolvedDietaryMode.VEG in it.allowedModes
+            }
+        )
+
+        // Apply optimized plan to Today (replacing old Today logs)
+        val logsToApply = plan.buildLogsToApply(
+            acceptedSwapIds = plan.smartSwaps.take(1).map { it.id }.toSet(),
+            epochDay = day
+        )
+        repo.applyOptimizedDietToToday(
+            logs = logsToApply,
+            replaceExistingToday = true,
+            epochDay = day
+        )
+        val updatedToday = repo.observeTodayLogs(day).first()
+        assertEquals(logsToApply.size, updatedToday.size)
     }
 }

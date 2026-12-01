@@ -26,6 +26,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -50,6 +51,7 @@ import com.example.ui.components.Card
 import com.example.ui.components.ListRow
 import com.example.ui.components.PrimaryButton
 import com.example.ui.components.SegmentedControl
+import com.example.ui.components.SleepScheduleEditorContent
 import com.example.ui.theme.KinetixTokens
 import java.time.LocalTime
 
@@ -83,8 +85,8 @@ fun OnboardingScreen(
         mutableStateOf(TrainingTuningCalculator.recommendedTargetsFor(TrainingGoal.HYPERTROPHY).nutritionGoal)
     }
     var sportDiscipline by remember { mutableStateOf(SportDiscipline.NONE) }
-    var wakeHour by remember { mutableStateOf("7") }
-    var bedHour by remember { mutableStateOf("23") }
+    var wakeMinutes by remember { mutableIntStateOf(7 * 60) }
+    var bedMinutes by remember { mutableIntStateOf(23 * 60) }
 
     val age = ageText.toIntOrNull()?.coerceIn(14, 100) ?: 27
     val heightCm = heightText.toDoubleOrNull()?.coerceIn(120.0, 240.0) ?: 178.0
@@ -326,30 +328,26 @@ fun OnboardingScreen(
 
             Card {
                 Text(
-                    text = "Sleep Window (Water Scheduling)",
+                    text = "Sleep & Wake Schedule",
                     style = MaterialTheme.typography.titleLarge,
                     color = KinetixTokens.Colors.TextPrimary
                 )
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(
-                        value = wakeHour,
-                        onValueChange = { wakeHour = it.filter(Char::isDigit).take(2) },
-                        label = { Text("Wake hour (0–23)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = bedHour,
-                        onValueChange = { bedHour = it.filter(Char::isDigit).take(2) },
-                        label = { Text("Bed hour (0–23)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Tap any time or use -/+ 15m to set when you're awake.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = KinetixTokens.Colors.TextSecondary
+                )
+                Spacer(Modifier.height(12.dp))
+                SleepScheduleEditorContent(
+                    wakeMinutes = wakeMinutes,
+                    bedMinutes = bedMinutes,
+                    onWakeMinutesChange = { wakeMinutes = it },
+                    onBedMinutesChange = { bedMinutes = it },
+                    showSetWakeNow = false,
+                    stepIncrementMinutes = 15
+                )
+                Spacer(Modifier.height(12.dp))
                 Text(
                     text = "Targets: ${previewMacros.targetKcal} kcal · ${previewMacros.proteinG}g P · ${previewMacros.carbsG}g C · ${previewMacros.fatG}g F · $previewWater ml · ${alignedTargets.stepGoal} steps",
                     style = MaterialTheme.typography.labelLarge,
@@ -360,8 +358,6 @@ fun OnboardingScreen(
             PrimaryButton(
                 text = "Save & Launch Kinetix",
                 onClick = {
-                    val wH = (wakeHour.toIntOrNull() ?: 7).coerceIn(0, 23)
-                    val bH = (bedHour.toIntOrNull() ?: 23).coerceIn(0, 23)
                     onComplete(
                         displayName,
                         age,
@@ -372,8 +368,8 @@ fun OnboardingScreen(
                         nutritionGoal,
                         trainingGoal,
                         sportDiscipline,
-                        LocalTime.of(wH, 0),
-                        LocalTime.of(bH, 0),
+                        LocalTime.of(wakeMinutes / 60, wakeMinutes % 60),
+                        LocalTime.of(bedMinutes / 60, bedMinutes % 60),
                         trackCycle
                     )
                 },

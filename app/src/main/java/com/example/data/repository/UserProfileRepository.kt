@@ -6,7 +6,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 class UserProfileRepository(
-    private val userProfileDao: UserProfileDao
+    private val userProfileDao: UserProfileDao,
+    private val onStepGoalChanged: suspend () -> Unit = {}
 ) {
     fun observeProfile(): Flow<UserProfileEntity> =
         userProfileDao.observeProfile().map { it ?: UserProfileEntity() }
@@ -17,6 +18,14 @@ class UserProfileRepository(
         }
 
     suspend fun saveProfile(profile: UserProfileEntity) {
+        val prev = userProfileDao.getProfile()
         userProfileDao.upsertProfile(profile.copy(id = 1))
+        if (
+            prev?.stepGoal != profile.stepGoal ||
+            prev?.weightKg != profile.weightKg ||
+            prev?.waterMlPerKg != profile.waterMlPerKg
+        ) {
+            onStepGoalChanged()
+        }
     }
 }

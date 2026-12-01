@@ -7,6 +7,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
 import com.example.data.local.entity.CycleLogEntity
+import com.example.data.local.entity.EverydayDietItemEntity
 import com.example.data.local.entity.ExerciseEntity
 import com.example.data.local.entity.ExerciseOverrideEntity
 import com.example.data.local.entity.FoodItemCacheEntity
@@ -92,6 +93,9 @@ interface UserProfileDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertProfile(profile: UserProfileEntity)
+
+    @Query("UPDATE user_profile SET dietaryPreference = :preference WHERE id = 1")
+    suspend fun updateDietaryPreference(preference: String)
 }
 
 @Dao
@@ -333,11 +337,69 @@ interface NutritionDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertFoodCache(items: List<FoodItemCacheEntity>)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertFoodCacheIfAbsent(items: List<FoodItemCacheEntity>)
+
     @Query("UPDATE food_item_cache SET lastUsedAtEpochMs = :usedAtEpochMs WHERE barcodeOrKey = :key")
     suspend fun markFoodUsed(key: String, usedAtEpochMs: Long)
 
     @Query("DELETE FROM food_item_cache WHERE barcodeOrKey = :key")
     suspend fun deleteCachedFood(key: String)
+
+    @Query("SELECT * FROM food_item_cache WHERE barcodeOrKey = :key LIMIT 1")
+    suspend fun getCachedFoodByKey(key: String): FoodItemCacheEntity?
+
+    @Query("SELECT * FROM food_logs WHERE dateEpochDay = :epochDay ORDER BY loggedAtEpochMs ASC")
+    suspend fun getFoodLogsForDayOnce(epochDay: Long): List<FoodLogEntity>
+
+    @Query("SELECT MAX(dateEpochDay) FROM food_logs")
+    fun observeLatestLoggedEpochDay(): Flow<Long?>
+
+    @Query("SELECT MAX(dateEpochDay) FROM food_logs")
+    suspend fun getLatestLoggedEpochDayOnce(): Long?
+
+    @Transaction
+    suspend fun replaceFoodLogsForDay(epochDay: Long, logs: List<FoodLogEntity>) {
+        deleteFoodLogsForDay(epochDay)
+        if (logs.isNotEmpty()) insertFoodLogs(logs)
+    }
+
+    @Query("DELETE FROM food_logs WHERE dateEpochDay = :epochDay")
+    suspend fun deleteFoodLogsForDay(epochDay: Long)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertFoodLogs(logs: List<FoodLogEntity>)
+
+    // Everyday Diet Template
+    @Query("SELECT * FROM everyday_diet_items ORDER BY sortOrder ASC, id ASC")
+    fun observeEverydayDietItems(): Flow<List<EverydayDietItemEntity>>
+
+    @Query("SELECT * FROM everyday_diet_items ORDER BY sortOrder ASC, id ASC")
+    suspend fun getEverydayDietItemsOnce(): List<EverydayDietItemEntity>
+
+    @Query("SELECT * FROM everyday_diet_items WHERE id = :id LIMIT 1")
+    suspend fun getEverydayDietItemById(id: Long): EverydayDietItemEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertEverydayDietItem(item: EverydayDietItemEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertEverydayDietItems(items: List<EverydayDietItemEntity>)
+
+    @Update
+    suspend fun updateEverydayDietItem(item: EverydayDietItemEntity)
+
+    @Query("DELETE FROM everyday_diet_items WHERE id = :id")
+    suspend fun deleteEverydayDietItem(id: Long)
+
+    @Query("DELETE FROM everyday_diet_items")
+    suspend fun clearEverydayDietItems()
+
+    @Transaction
+    suspend fun replaceEverydayDietItems(items: List<EverydayDietItemEntity>) {
+        clearEverydayDietItems()
+        if (items.isNotEmpty()) insertEverydayDietItems(items)
+    }
 }
 
 @Dao
@@ -377,6 +439,9 @@ interface StepDao {
 
     @Query("SELECT * FROM step_records ORDER BY dateEpochDay DESC LIMIT 14")
     fun observeRecentSteps(): Flow<List<StepRecordEntity>>
+
+    @Query("SELECT * FROM step_records ORDER BY dateEpochDay DESC LIMIT 7")
+    suspend fun getRecentStepsOnce(): List<StepRecordEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertStepRecord(record: StepRecordEntity)

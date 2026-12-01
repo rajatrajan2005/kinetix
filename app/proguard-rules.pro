@@ -16,6 +16,11 @@
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
 
+# Glance AppWidget ActionCallback classes instantiated via reflection
+-keep class * implements androidx.glance.appwidget.action.ActionCallback {
+    public <init>();
+}
+
 # Strip debug logs in release builds for speed and smaller DEX
 -assumenosideeffects class android.util.Log {
     public static boolean isLoggable(java.lang.String, int);

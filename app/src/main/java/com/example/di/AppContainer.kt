@@ -11,13 +11,20 @@ import com.example.data.repository.WaterRepository
 import com.example.data.repository.WorkoutRepository
 import com.example.media.MediaControlRepository
 import com.example.steps.StepSensorManager
+import com.example.steps.StepsReminderScheduler
+import com.example.steps.widget.StepsWidgetUpdater
 import com.example.water.WaterAlarmScheduler
+import com.example.water.widget.WaterWidgetUpdater
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 /**
  * Lightweight manual constructor-injection container with lazy singletons
  * to keep cold start under 500 ms and avoid DI framework overhead.
  */
 class AppContainer private constructor(appContext: Context) {
+
+    private val appCtx: Context = appContext.applicationContext
 
     val database: KinetixDatabase by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         KinetixDatabase.getInstance(appContext)
@@ -31,12 +38,24 @@ class AppContainer private constructor(appContext: Context) {
         WaterAlarmScheduler(appContext)
     }
 
+    val stepsReminderScheduler: StepsReminderScheduler by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        StepsReminderScheduler(appContext)
+    }
+
     val stepSensorManager: StepSensorManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         StepSensorManager(appContext)
     }
 
     val userProfileRepository: UserProfileRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        UserProfileRepository(database.userProfileDao())
+        UserProfileRepository(
+            userProfileDao = database.userProfileDao(),
+            onStepGoalChanged = {
+                coroutineScope {
+                    launch { StepsWidgetUpdater.pushUpdate(appCtx) }
+                    launch { WaterWidgetUpdater.pushUpdate(appCtx) }
+                }
+            }
+        )
     }
 
     val workoutRepository: WorkoutRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -59,12 +78,21 @@ class AppContainer private constructor(appContext: Context) {
         WaterRepository(
             waterDao = database.waterDao(),
             userProfileDao = database.userProfileDao(),
-            alarmScheduler = waterAlarmScheduler
+            alarmScheduler = waterAlarmScheduler,
+            onWaterChanged = {
+                coroutineScope {
+                    launch { WaterWidgetUpdater.pushUpdate(appCtx) }
+                    launch { StepsWidgetUpdater.pushUpdate(appCtx) }
+                }
+            }
         )
     }
 
     val stepRepository: StepRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        StepRepository(database.stepDao())
+        StepRepository(
+            stepDao = database.stepDao(),
+            onStepsChanged = { StepsWidgetUpdater.pushUpdate(appCtx) }
+        )
     }
 
     val progressAndCycleRepository: ProgressAndCycleRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {

@@ -463,14 +463,33 @@ fun EditSplitExerciseSheet(
             Stepper(
                 label = "Rest Timer Override",
                 valueText = "${restSeconds}s",
-                onDecrement = { restSeconds = (restSeconds - 15).coerceAtLeast(15) },
-                onIncrement = { restSeconds = (restSeconds + 15).coerceAtMost(600) },
+                onDecrement = { restSeconds = (restSeconds - 5).coerceAtLeast(5) },
+                onIncrement = { restSeconds = (restSeconds + 5).coerceAtMost(600) },
+                decrementEnabled = restSeconds > 5,
+                incrementEnabled = restSeconds < 600,
                 accentColor = KinetixTokens.Colors.Accent,
                 initialRawValueForTyping = restSeconds.toString(),
                 onDirectValueCommit = { raw ->
-                    raw.toIntOrNull()?.let { restSeconds = it.coerceIn(15, 600) }
-                }
+                    raw.toIntOrNull()?.let { restSeconds = it.coerceIn(5, 600) }
+                },
+                modifier = Modifier.fillMaxWidth()
             )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(30, 45, 60, 75, 90, 120, 150, 180).forEach { sec ->
+                    FilterChip(
+                        selected = restSeconds == sec,
+                        onClick = { restSeconds = sec },
+                        label = { Text("${sec}s") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = KinetixTokens.Colors.AccentSoft,
+                            selectedLabelColor = KinetixTokens.Colors.Accent
+                        )
+                    )
+                }
+            }
 
             // Superset section
             Text(

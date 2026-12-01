@@ -1,8 +1,53 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item
-        android:width="66dp"
-        android:height="66dp"
-        android:drawable="@drawable/ic_kinetix_foreground_1795291588553"
-        android:gravity="center" />
-</layer-list>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Subtle circular Apple Watch OLED dial frame within 66dp safe zone -->
+    <path
+        android:fillColor="#111113"
+        android:strokeColor="#2C2C2E"
+        android:strokeWidth="0.9"
+        android:pathData="M54,23.5 A30.5,30.5 0 1,1 53.99,23.5 Z" />
+
+    <!-- Outer ring track (Move Red 20%) -->
+    <path
+        android:strokeColor="#33FA114F"
+        android:strokeWidth="5.0"
+        android:strokeLineCap="round"
+        android:pathData="M54,30.5 A23.5,23.5 0 1,1 53.99,30.5 Z" />
+    <!-- Outer ring active arc (280 deg clockwise) -->
+    <path
+        android:strokeColor="#FA114F"
+        android:strokeWidth="5.0"
+        android:strokeLineCap="round"
+        android:pathData="M54,30.5 A23.5,23.5 0 1,1 30.86,49.92" />
+
+    <!-- Middle ring track (Exercise Green 20%) -->
+    <path
+        android:strokeColor="#33A6FF00"
+        android:strokeWidth="5.0"
+        android:strokeLineCap="round"
+        android:pathData="M54,37.0 A17.0,17.0 0 1,1 53.99,37.0 Z" />
+    <!-- Middle ring active arc (230 deg clockwise) -->
+    <path
+        android:strokeColor="#A6FF00"
+        android:strokeWidth="5.0"
+        android:strokeLineCap="round"
+        android:pathData="M54,37.0 A17.0,17.0 0 1,1 40.98,64.93" />
+
+    <!-- Inner ring track (Stand Cyan 20%) -->
+    <path
+        android:strokeColor="#331EEAEF"
+        android:strokeWidth="5.0"
+        android:strokeLineCap="round"
+        android:pathData="M54,43.5 A10.5,10.5 0 1,1 53.99,43.5 Z" />
+    <!-- Inner ring active arc (185 deg clockwise) -->
+    <path
+        android:strokeColor="#1EEAEF"
+        android:strokeWidth="5.0"
+        android:strokeLineCap="round"
+        android:pathData="M54,43.5 A10.5,10.5 0 1,1 53.09,64.46" />
+</vector>

@@ -49,6 +49,7 @@ import androidx.compose.material.icons.outlined.WaterDrop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -57,7 +58,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TimePickerDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -103,9 +107,13 @@ import com.example.ui.components.Card
 import com.example.ui.components.ListRow
 import com.example.ui.components.LocalPhotoImage
 import com.example.ui.components.SegmentedControl
+import com.example.ui.components.SleepScheduleBottomSheet
 import com.example.ui.components.Stepper
 import com.example.ui.components.applePressScale
 import com.example.ui.components.formatPossessiveProfileTitle
+import com.example.ui.components.formatSleepDuration
+import com.example.ui.components.formatTime12h
+import com.example.ui.components.hydrationCutoffMinutes
 import com.example.ui.theme.AppleRingColor
 import com.example.ui.theme.KinetixTokens
 import com.example.ui.theme.LocalHapticsEnabled
@@ -114,7 +122,7 @@ import com.example.ui.theme.performKinetixHaptic
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     profile: UserProfileEntity,
@@ -153,7 +161,10 @@ fun SettingsScreen(
     reduceTransparency: Boolean = false,
     onToggleReduceTransparency: (Boolean) -> Unit = {},
     ringColors: RingColorConfig = RingColorConfig(),
-    onUpdateRingColors: (RingColorConfig) -> Unit = {}
+    onUpdateRingColors: (RingColorConfig) -> Unit = {},
+    stepsReminderEnabled: Boolean = true,
+    stepsReminderMinutes: Int = 20 * 60 + 30,
+    onUpdateStepsReminder: (enabled: Boolean, minutesOfDay: Int) -> Unit = { _, _ -> }
 ) {
     val view = LocalView.current
     val hapticsEnabled = LocalHapticsEnabled.current
@@ -210,6 +221,7 @@ fun SettingsScreen(
     var showSportSheet by remember { mutableStateOf(false) }
     var showNutritionGoalSheet by remember { mutableStateOf(false) }
     var showWakeDialog by remember { mutableStateOf(false) }
+    var showStepsReminderDialog by remember { mutableStateOf(false) }
     var showCustomTargetsDialog by remember { mutableStateOf(false) }
     var editingRingMetric by remember { mutableStateOf<ActivityRingMetric?>(null) }
 
@@ -647,12 +659,12 @@ fun SettingsScreen(
                             label = "Default Rest Time (sec)",
                             valueText = "${profile.defaultRestSeconds}s",
                             onDecrement = {
-                                val next = (profile.defaultRestSeconds - 15).coerceAtLeast(15)
+                                val next = (profile.defaultRestSeconds - 5).coerceAtLeast(5)
                                 patchProfile(defaultRestSeconds = next)
                                 triggerSavedToast()
                             },
                             onIncrement = {
-                                val next = (profile.defaultRestSeconds + 15).coerceAtMost(600)
+                                val next = (profile.defaultRestSeconds + 5).coerceAtMost(600)
                                 patchProfile(defaultRestSeconds = next)
                                 triggerSavedToast()
                             },
@@ -660,7 +672,7 @@ fun SettingsScreen(
                             initialRawValueForTyping = profile.defaultRestSeconds.toString(),
                             onDirectValueCommit = { raw ->
                                 raw.toIntOrNull()?.let { sec ->
-                                    patchProfile(defaultRestSeconds = sec.coerceIn(15, 600))
+                                    patchProfile(defaultRestSeconds = sec.coerceIn(5, 600))
                                     triggerSavedToast()
                                 }
                             },
@@ -806,7 +818,10 @@ fun SettingsScreen(
 
             // 7. Macro, Water, Wake & Step Sliders
             item(key = "macro_hydration_tuning") {
-                val wakeLabel = "%02d:%02d".format(profile.wakeTimeMinutes / 60, profile.wakeTimeMinutes % 60)
+                val wakeLabel = formatTime12h(profile.wakeTimeMinutes)
+                val bedLabel = formatTime12h(profile.bedTimeMinutes)
+                val cutoffLabel = formatTime12h(hydrationCutoffMinutes(profile.bedTimeMinutes))
+                val sleepDurLabel = formatSleepDuration(profile.wakeTimeMinutes, profile.bedTimeMinutes)
                 val targetOverrideText = if (profile.customKcalTarget > 0 || profile.customProteinTargetG > 0) {
                     val k = if (profile.customKcalTarget > 0) "${profile.customKcalTarget} kcal" else "Auto kcal"
                     val p = if (profile.customProteinTargetG > 0) "${profile.customProteinTargetG}g P" else "Auto P"
@@ -833,12 +848,12 @@ fun SettingsScreen(
                     )
                     AppleRowDivider()
                     ListRow(
-                        title = "Wake-Up Time",
-                        subtitle = "Anchors your hydration reminder schedule",
+                        title = "Sleep & Wake Schedule",
+                        subtitle = "$sleepDurLabel sleep · Water reminders stop $cutoffLabel",
                         leadingIcon = Icons.Outlined.Schedule,
                         leadingTint = KinetixTokens.Colors.Accent,
                         leadingBg = KinetixTokens.Colors.AccentSoft,
-                        trailingText = wakeLabel,
+                        trailingText = "$wakeLabel – $bedLabel",
                         showChevron = true,
                         onClick = { showWakeDialog = true }
                     )
@@ -889,15 +904,53 @@ fun SettingsScreen(
                             }
                         )
                     }
+                    AppleRowDivider()
+                    ListRow(
+                        title = "Daily Steps Reminder",
+                        subtitle = if (stepsReminderEnabled) {
+                            "Alerts before midnight if ${profile.stepGoal} steps aren't done"
+                        } else {
+                            "Evening step goal nudge disabled"
+                        },
+                        leadingIcon = Icons.AutoMirrored.Outlined.DirectionsWalk,
+                        leadingTint = ringColors.steps.base,
+                        leadingBg = ringColors.steps.track,
+                        trailingContent = {
+                            Switch(
+                                checked = stepsReminderEnabled,
+                                onCheckedChange = { enabled ->
+                                    view.performKinetixHaptic(hapticsEnabled, HapticFeedbackConstants.CLOCK_TICK)
+                                    onUpdateStepsReminder(enabled, stepsReminderMinutes)
+                                    triggerSavedToast()
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = KinetixTokens.Colors.TextPrimary,
+                                    checkedTrackColor = KinetixTokens.Colors.Accent,
+                                    uncheckedThumbColor = KinetixTokens.Colors.TextSecondary,
+                                    uncheckedTrackColor = KinetixTokens.Colors.Surface2,
+                                    uncheckedBorderColor = KinetixTokens.Colors.Separator
+                                ),
+                                modifier = Modifier.testTag("settings_steps_reminder_switch")
+                            )
+                        }
+                    )
+                    if (stepsReminderEnabled) {
+                        AppleRowDivider()
+                        ListRow(
+                            title = "Steps Reminder Time",
+                            subtitle = "Check remaining steps and notify if incomplete",
+                            trailingText = formatTime12h(stepsReminderMinutes),
+                            showChevron = true,
+                            onClick = { showStepsReminderDialog = true },
+                            modifier = Modifier.testTag("settings_steps_reminder_time_row")
+                        )
+                    }
                 }
             }
 
-            // 8. Curated Activity Ring Colors (Apple dark-mode system palette)
+            // 8. Activity Ring Colors
             item(key = "ring_colors_section") {
-                AppleGroupedSection(
-                    header = "ACTIVITY RING COLORS",
-                    footer = "Choose from Apple dark-mode system colors (all >= 3:1 contrast)."
-                ) {
+                AppleGroupedSection(header = "ACTIVITY RING COLORS") {
                     ListRow(
                         title = "Calories Ring",
                         leadingIcon = Icons.Outlined.LocalFireDepartment,
@@ -1023,7 +1076,7 @@ fun SettingsScreen(
                 AppleGroupedSection(header = "PERMISSIONS") {
                     ListRow(
                         title = "Exact Alarm Reminders",
-                        subtitle = "Scheduled hydration alerts",
+                        subtitle = "Scheduled hydration & step alerts",
                         leadingIcon = Icons.Outlined.Alarm,
                         leadingTint = KinetixTokens.Colors.Accent,
                         leadingBg = KinetixTokens.Colors.AccentSoft,
@@ -1143,51 +1196,83 @@ fun SettingsScreen(
     }
 
     if (showWakeDialog) {
-        var hourText by remember(profile.wakeTimeMinutes) { mutableStateOf((profile.wakeTimeMinutes / 60).toString()) }
-        var minText by remember(profile.wakeTimeMinutes) { mutableStateOf((profile.wakeTimeMinutes % 60).toString()) }
+        SleepScheduleBottomSheet(
+            initialWakeMinutes = profile.wakeTimeMinutes,
+            initialBedMinutes = profile.bedTimeMinutes,
+            onSave = { wakeMins, bedMins ->
+                patchProfile(
+                    wakeTimeMinutes = wakeMins,
+                    bedTimeMinutes = bedMins
+                )
+                triggerSavedToast()
+            },
+            onDismiss = { showWakeDialog = false }
+        )
+    }
+
+    if (showStepsReminderDialog) {
+        val safeMins = stepsReminderMinutes.coerceIn(0, 23 * 60 + 59)
+        val pickerState = rememberTimePickerState(
+            initialHour = safeMins / 60,
+            initialMinute = safeMins % 60,
+            is24Hour = false
+        )
         AlertDialog(
-            onDismissRequest = { showWakeDialog = false },
+            onDismissRequest = { showStepsReminderDialog = false },
             containerColor = KinetixTokens.Colors.Surface,
             titleContentColor = KinetixTokens.Colors.TextPrimary,
-            textContentColor = KinetixTokens.Colors.TextSecondary,
-            title = { Text("Wake-Up Time") },
+            title = {
+                Text(
+                    text = "Steps Reminder Time",
+                    style = MaterialTheme.typography.titleLarge
+                )
+            },
             text = {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = hourText,
-                        onValueChange = { hourText = it.filter(Char::isDigit).take(2) },
-                        label = { Text("Hour (0–23)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = minText,
-                        onValueChange = { minText = it.filter(Char::isDigit).take(2) },
-                        label = { Text("Minute") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    TimePicker(
+                        state = pickerState,
+                        colors = TimePickerDefaults.colors(
+                            clockDialColor = KinetixTokens.Colors.Surface2,
+                            clockDialSelectedContentColor = KinetixTokens.Colors.TextPrimary,
+                            clockDialUnselectedContentColor = KinetixTokens.Colors.TextSecondary,
+                            selectorColor = KinetixTokens.Colors.Accent,
+                            containerColor = KinetixTokens.Colors.Surface,
+                            periodSelectorBorderColor = KinetixTokens.Colors.Separator,
+                            periodSelectorSelectedContainerColor = KinetixTokens.Colors.AccentSoft,
+                            periodSelectorSelectedContentColor = KinetixTokens.Colors.Accent,
+                            periodSelectorUnselectedContainerColor = KinetixTokens.Colors.Surface2,
+                            periodSelectorUnselectedContentColor = KinetixTokens.Colors.TextSecondary,
+                            timeSelectorSelectedContainerColor = KinetixTokens.Colors.AccentSoft,
+                            timeSelectorSelectedContentColor = KinetixTokens.Colors.Accent,
+                            timeSelectorUnselectedContainerColor = KinetixTokens.Colors.Surface2,
+                            timeSelectorUnselectedContentColor = KinetixTokens.Colors.TextPrimary
+                        )
                     )
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        val h = (hourText.toIntOrNull() ?: 7).coerceIn(0, 23)
-                        val m = (minText.toIntOrNull() ?: 0).coerceIn(0, 59)
-                        patchProfile(wakeTimeMinutes = h * 60 + m)
+                        val chosen = pickerState.hour * 60 + pickerState.minute
+                        onUpdateStepsReminder(true, chosen)
                         triggerSavedToast()
-                        showWakeDialog = false
+                        showStepsReminderDialog = false
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = KinetixTokens.Colors.Accent,
                         contentColor = KinetixTokens.Colors.TextPrimary
                     )
-                ) { Text("Save") }
+                ) {
+                    Text("Set Time")
+                }
             },
             dismissButton = {
-                TextButton(onClick = { showWakeDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showStepsReminderDialog = false }) {
+                    Text("Cancel", color = KinetixTokens.Colors.TextSecondary)
+                }
             }
         )
     }
