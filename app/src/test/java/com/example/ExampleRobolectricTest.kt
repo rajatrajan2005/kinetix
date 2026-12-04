@@ -1485,4 +1485,83 @@ class ExampleRobolectricTest {
         assertTrue(logsToApply.any { it.foodName == "Low-Fat Paneer" })
         assertFalse(logsToApply.any { it.foodName == "Paneer Bhurji" })
     }
+
+    @Test
+    fun `active workout stays open before 150 minutes and auto-finishes capped at 150 minutes thereafter`() = runTest {
+        val repo = WorkoutRepository(
+            exerciseDao = db.exerciseDao(),
+            splitDao = db.splitDao(),
+            workoutDao = db.workoutDao()
+        )
+        val startMs = 1_785_000_000_000L
+        val sessionId = db.workoutDao().insertSession(
+            com.example.data.local.entity.WorkoutSessionEntity(
+                splitDayId = 1L,
+                splitDayName = "Upper Push",
+                startedAtEpochMs = startMs,
+                isActive = 1,
+                trainingGoalSnapshot = TrainingGoal.HYPERTROPHY.name
+            )
+        )
+        repo.logSet(
+            sessionId = sessionId,
+            exerciseId = "barbell_bench_press",
+            exerciseName = "Barbell Bench Press",
+            muscleGroup = "Chest",
+            muscleHead = "Mid Chest",
+            setNumber = 1,
+            weightKg = 80.0,
+            reps = 8,
+            isWarmup = false,
+            isAdHoc = false
+        )
+
+        // At 149 minutes, session must remain active
+        val beforeLimit = repo.autoFinishExpiredSessionIfNeeded(
+            nowEpochMs = startMs + 149L * 60_000L
+        )
+        assertNull(beforeLimit)
+        assertNotNull(repo.getActiveSessionOnce())
+
+        // At 240 minutes (e.g. reopened hours later), session auto-ends strictly at +150 min
+        val afterLimit = repo.autoFinishExpiredSessionIfNeeded(
+            nowEpochMs = startMs + 240L * 60_000L
+        )
+        assertNotNull(afterLimit)
+        val expectedCapMs = startMs + WorkoutRepository.AUTO_FINISH_WORKOUT_MS
+        assertEquals(0, afterLimit!!.session.isActive)
+        assertEquals(expectedCapMs, afterLimit.session.completedAtEpochMs)
+        assertEquals(1, afterLimit.sets.size)
+        assertNull(repo.getActiveSessionOnce())
+
+        val burn = com.example.domain.calculator.CalorieBurnCalculator.calculateWorkoutBurn(
+            session = afterLimit.session,
+            sets = afterLimit.sets,
+            weightKg = 76.0,
+            nowEpochMs = expectedCapMs
+        )
+        assertEquals(150, burn.durationMinutes)
+
+        // Starting a new session when a stale (>150 min) active session exists auto-finishes it and creates the new one
+        val staleStartMs = System.currentTimeMillis() - (160L * 60_000L)
+        val staleId = db.workoutDao().insertSession(
+            com.example.data.local.entity.WorkoutSessionEntity(
+                splitDayId = 2L,
+                splitDayName = "Stale Pull",
+                startedAtEpochMs = staleStartMs,
+                isActive = 1,
+                trainingGoalSnapshot = TrainingGoal.HYPERTROPHY.name
+            )
+        )
+        val freshId = repo.startCustomSession("Fresh Conditioning", TrainingGoal.HYPERTROPHY)
+        assertTrue(freshId != staleId)
+        val currentActive = repo.getActiveSessionOnce()
+        assertNotNull(currentActive)
+        assertEquals(freshId, currentActive!!.id)
+        assertEquals("Fresh Conditioning", currentActive.splitDayName)
+        val completedList = repo.observeCompletedSessions().first()
+        val staleCompleted = completedList.first { it.id == staleId }
+        assertEquals(0, staleCompleted.isActive)
+        assertEquals(staleStartMs + WorkoutRepository.AUTO_FINISH_WORKOUT_MS, staleCompleted.completedAtEpochMs)
+    }
 }

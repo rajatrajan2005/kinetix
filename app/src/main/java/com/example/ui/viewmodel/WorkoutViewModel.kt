@@ -42,11 +42,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 @Immutable
 data class ExerciseSessionConfig(
@@ -93,7 +97,8 @@ data class RestTimerState(
 @Immutable
 data class FinishedWorkoutSummary(
     val sessionName: String,
-    val burn: WorkoutBurnBreakdown
+    val burn: WorkoutBurnBreakdown,
+    val autoEndedAfterLimit: Boolean = false
 )
 
 sealed interface AiWorkoutCoachUiState {
@@ -150,7 +155,9 @@ class WorkoutViewModel(
     private val workoutRepository: WorkoutRepository,
     private val userProfileRepository: UserProfileRepository,
     private val mediaControlRepository: MediaControlRepository,
-    private val workoutCoach: WorkoutCoach = FirebaseAiWorkoutCoachClient()
+    private val workoutCoach: WorkoutCoach = FirebaseAiWorkoutCoachClient(),
+    private val onScheduleAutoFinish: (Long) -> Unit = {},
+    private val onCancelAutoFinish: () -> Unit = {}
 ) : ViewModel() {
 
     private val adHocExercisesFlow = MutableStateFlow<List<ExerciseEntity>>(emptyList())
@@ -174,6 +181,7 @@ class WorkoutViewModel(
 
     private var timerJob: Job? = null
     private var coachJob: Job? = null
+    private val autoFinishMutex = Mutex()
 
     private val activeSetsFlow = workoutRepository.observeActiveSession().flatMapLatest { session ->
         if (session == null) flowOf(emptyList()) else workoutRepository.observeSetsForSession(session.id)
@@ -492,6 +500,61 @@ class WorkoutViewModel(
             workoutRepository.ensureGoalProfilesSeeded()
             workoutRepository.ensureStarterSplitIfEmpty()
             workoutRepository.repairSplitAndExerciseTags()
+            autoFinishIfExpiredInternal()
+        }
+        viewModelScope.launch {
+            workoutRepository.observeActiveSession()
+                .distinctUntilChangedBy { session -> session?.let { it.id to it.startedAtEpochMs } }
+                .collectLatest { session ->
+                    if (session == null) {
+                        onCancelAutoFinish()
+                        return@collectLatest
+                    }
+                    onScheduleAutoFinish(session.startedAtEpochMs)
+                    val deadlineMs = session.startedAtEpochMs + WorkoutRepository.AUTO_FINISH_WORKOUT_MS
+                    while (true) {
+                        val remainingMs = deadlineMs - System.currentTimeMillis()
+                        if (remainingMs <= 0L) {
+                            autoFinishIfExpiredInternal()
+                            break
+                        }
+                        delay(minOf(remainingMs, 30_000L))
+                    }
+                }
+        }
+    }
+
+    fun checkAutoFinishWorkout() {
+        viewModelScope.launch {
+            autoFinishIfExpiredInternal()
+        }
+    }
+
+    private suspend fun autoFinishIfExpiredInternal() {
+        autoFinishMutex.withLock {
+            val result = workoutRepository.autoFinishExpiredSessionIfNeeded() ?: return
+            val weightKg = runCatching { userProfileRepository.getProfileOnce().weightKg }
+                .getOrDefault(uiState.value.profileWeightKg)
+            val completedAt = result.session.completedAtEpochMs
+                ?: (result.session.startedAtEpochMs + WorkoutRepository.AUTO_FINISH_WORKOUT_MS)
+            val burn = CalorieBurnCalculator.calculateWorkoutBurn(
+                session = result.session,
+                sets = result.sets,
+                weightKg = weightKg,
+                nowEpochMs = completedAt
+            )
+            lastFinishedSummaryFlow.value = FinishedWorkoutSummary(
+                sessionName = result.session.splitDayName,
+                burn = burn,
+                autoEndedAfterLimit = true
+            )
+            adHocExercisesFlow.value = emptyList()
+            hiddenExerciseIdsFlow.value = emptySet()
+            sessionConfigsFlow.value = emptyMap()
+            selectedActiveExerciseIdFlow.value = null
+            pendingPermanentFlow.value = null
+            stopRestTimer()
+            onCancelAutoFinish()
         }
     }
 
@@ -682,7 +745,10 @@ class WorkoutViewModel(
         val currentState = uiState.value
         val session = currentState.activeSession ?: return
         val loggedSets = currentState.activeBlocks.flatMap { it.loggedSets }
-        val nowMs = System.currentTimeMillis()
+        val nowMs = minOf(
+            System.currentTimeMillis(),
+            session.startedAtEpochMs + WorkoutRepository.AUTO_FINISH_WORKOUT_MS
+        )
         val burn = CalorieBurnCalculator.calculateWorkoutBurn(
             session = session.copy(isActive = 0, completedAtEpochMs = nowMs),
             sets = loggedSets,
@@ -690,7 +756,8 @@ class WorkoutViewModel(
             nowEpochMs = nowMs
         )
         viewModelScope.launch {
-            workoutRepository.finishSession(session.id)
+            workoutRepository.finishSession(session.id, nowMs)
+            onCancelAutoFinish()
             lastFinishedSummaryFlow.value = FinishedWorkoutSummary(
                 sessionName = session.splitDayName,
                 burn = burn
@@ -712,6 +779,7 @@ class WorkoutViewModel(
         val sessionId = uiState.value.activeSession?.id ?: return
         viewModelScope.launch {
             workoutRepository.discardSession(sessionId)
+            onCancelAutoFinish()
             adHocExercisesFlow.value = emptyList()
             hiddenExerciseIdsFlow.value = emptySet()
             sessionConfigsFlow.value = emptyMap()
@@ -1180,11 +1248,20 @@ class WorkoutViewModel(
         private val workoutRepository: WorkoutRepository,
         private val userProfileRepository: UserProfileRepository,
         private val mediaControlRepository: MediaControlRepository,
-        private val workoutCoach: WorkoutCoach = FirebaseAiWorkoutCoachClient()
+        private val workoutCoach: WorkoutCoach = FirebaseAiWorkoutCoachClient(),
+        private val onScheduleAutoFinish: (Long) -> Unit = {},
+        private val onCancelAutoFinish: () -> Unit = {}
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return WorkoutViewModel(workoutRepository, userProfileRepository, mediaControlRepository, workoutCoach) as T
+            return WorkoutViewModel(
+                workoutRepository = workoutRepository,
+                userProfileRepository = userProfileRepository,
+                mediaControlRepository = mediaControlRepository,
+                workoutCoach = workoutCoach,
+                onScheduleAutoFinish = onScheduleAutoFinish,
+                onCancelAutoFinish = onCancelAutoFinish
+            ) as T
         }
     }
 }

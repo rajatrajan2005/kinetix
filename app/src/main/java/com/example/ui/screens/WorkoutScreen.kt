@@ -806,7 +806,11 @@ fun WorkoutScreen(
     state.lastFinishedWorkoutSummary?.let { summary ->
         BottomSheet(
             title = "Workout Complete",
-            subtitle = summary.sessionName,
+            subtitle = if (summary.autoEndedAfterLimit) {
+                "${summary.sessionName} · Auto-ended at 150 min"
+            } else {
+                summary.sessionName
+            },
             onDismiss = onDismissFinishedSummary
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2195,14 +2199,15 @@ private fun ActiveWorkoutFullScreen(
     val currentBlock = state.activeBlocks.firstOrNull { it.exerciseId == state.selectedActiveExerciseId }
         ?: state.activeBlocks.firstOrNull()
 
+    val maxDurationSec = com.example.data.repository.WorkoutRepository.AUTO_FINISH_WORKOUT_MINUTES * 60
     var elapsedSec by remember(session.id) {
-        mutableIntStateOf(((System.currentTimeMillis() - session.startedAtEpochMs) / 1000L).toInt().coerceAtLeast(0))
+        mutableIntStateOf(((System.currentTimeMillis() - session.startedAtEpochMs) / 1000L).toInt().coerceIn(0, maxDurationSec))
     }
     LaunchedEffect(session.id) {
         onRefreshMedia()
         while (true) {
             delay(1_000L)
-            elapsedSec = ((System.currentTimeMillis() - session.startedAtEpochMs) / 1000L).toInt().coerceAtLeast(0)
+            elapsedSec = ((System.currentTimeMillis() - session.startedAtEpochMs) / 1000L).toInt().coerceIn(0, maxDurationSec)
         }
     }
 
@@ -2462,7 +2467,7 @@ private fun ActiveWorkoutFullScreen(
                             )
                         }
                         Text(
-                            text = "%02d:%02d elapsed · ${activeSets.size} sets · ~${liveBurn.totalKcal} kcal".format(mins, secs),
+                            text = "%02d:%02d / 150m · ${activeSets.size} sets · ~${liveBurn.totalKcal} kcal".format(mins, secs),
                             style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                             color = KinetixTokens.Colors.TextSecondary,
                             maxLines = 1,

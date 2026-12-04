@@ -109,6 +109,7 @@ import com.example.ui.viewmodel.DashboardViewModel
 import com.example.ui.viewmodel.NutritionViewModel
 import com.example.ui.viewmodel.SettingsViewModel
 import com.example.ui.viewmodel.WorkoutViewModel
+import com.example.workout.AutoFinishWorkoutWorker
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -172,7 +173,13 @@ private fun KinetixRoot() {
             workoutRepository = container.workoutRepository,
             userProfileRepository = container.userProfileRepository,
             mediaControlRepository = container.mediaControlRepository,
-            workoutCoach = container.workoutCoach
+            workoutCoach = container.workoutCoach,
+            onScheduleAutoFinish = { startedAt ->
+                AutoFinishWorkoutWorker.scheduleForSession(context, startedAt)
+            },
+            onCancelAutoFinish = {
+                AutoFinishWorkoutWorker.cancel(context)
+            }
         )
     )
     val nutritionVm: NutritionViewModel = viewModel(
@@ -200,6 +207,7 @@ private fun KinetixRoot() {
                 Lifecycle.Event.ON_RESUME -> {
                     canExactAlarm = container.waterAlarmScheduler.canScheduleExactAlarms()
                     hasMediaListener = container.mediaControlRepository.isAccessGranted()
+                    workoutVm.checkAutoFinishWorkout()
                 }
                 Lifecycle.Event.ON_STOP -> {
                     WaterWidgetUpdater.pushUpdateAsync(context)

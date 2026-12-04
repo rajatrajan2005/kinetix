@@ -10,6 +10,7 @@ import com.example.steps.StepSyncWorker
 import com.example.steps.widget.StepsWidgetUpdater
 import com.example.water.HydrationWorker
 import com.example.water.widget.WaterWidgetUpdater
+import com.example.workout.AutoFinishWorkoutWorker
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,16 +39,18 @@ class KinetixApp : Application(), Configuration.Provider {
             container.workoutRepository.ensureSportExercisesSeeded()
             container.workoutRepository.ensureStarterSplitIfEmpty()
             container.workoutRepository.repairSplitAndExerciseTags()
+            container.workoutRepository.autoFinishExpiredSessionIfNeeded()
+            val activeWorkout = container.workoutRepository.getActiveSessionOnce()
             container.nutritionRepository.ensureDefaultIndianFoodsSeeded()
             container.waterRepository.onFirstAppOpenToday()
             container.stepsReminderScheduler.scheduleNextReminder()
             WaterWidgetUpdater.pushUpdate(this@KinetixApp)
             StepsWidgetUpdater.pushUpdate(this@KinetixApp)
-            enqueueBackgroundWork()
+            enqueueBackgroundWork(activeWorkoutStartedAtMs = activeWorkout?.startedAtEpochMs)
         }
     }
 
-    private fun enqueueBackgroundWork() {
+    private fun enqueueBackgroundWork(activeWorkoutStartedAtMs: Long? = null) {
         runCatching {
             if (!WorkManager.isInitialized()) {
                 WorkManager.initialize(this, workManagerConfiguration)
@@ -68,6 +71,12 @@ class KinetixApp : Application(), Configuration.Provider {
                 ExistingPeriodicWorkPolicy.KEEP,
                 hydrationRequest
             )
+
+            if (activeWorkoutStartedAtMs != null) {
+                AutoFinishWorkoutWorker.scheduleForSession(this, activeWorkoutStartedAtMs)
+            } else {
+                AutoFinishWorkoutWorker.cancel(this)
+            }
         }
     }
 }

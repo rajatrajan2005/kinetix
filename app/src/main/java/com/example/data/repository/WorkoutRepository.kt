@@ -27,6 +27,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.util.concurrent.TimeUnit
 
+data class AutoFinishedWorkoutResult(
+    val session: WorkoutSessionEntity,
+    val sets: List<WorkoutSetEntity>
+)
+
 class WorkoutRepository(
     private val exerciseDao: ExerciseDao,
     private val splitDao: SplitDao,
@@ -132,7 +137,24 @@ class WorkoutRepository(
         return applyOverride(base, ov)
     }
 
+    suspend fun getActiveSessionOnce(): WorkoutSessionEntity? = workoutDao.getActiveSessionOnce()
+
+    suspend fun autoFinishExpiredSessionIfNeeded(
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): AutoFinishedWorkoutResult? {
+        val active = workoutDao.getActiveSessionOnce() ?: return null
+        val cutoffEpochMs = active.startedAtEpochMs + AUTO_FINISH_WORKOUT_MS
+        if (nowEpochMs < cutoffEpochMs) return null
+        workoutDao.finishSession(active.id, cutoffEpochMs)
+        val sets = workoutDao.getSetsForSessionOnce(active.id)
+        return AutoFinishedWorkoutResult(
+            session = active.copy(isActive = 0, completedAtEpochMs = cutoffEpochMs),
+            sets = sets
+        )
+    }
+
     suspend fun startSession(day: SplitDayEntity, goal: TrainingGoal): Long {
+        autoFinishExpiredSessionIfNeeded()
         val existing = workoutDao.getActiveSessionOnce()
         if (existing != null) return existing.id
         return workoutDao.insertSession(
@@ -147,6 +169,7 @@ class WorkoutRepository(
     }
 
     suspend fun startCustomSession(sessionTitle: String, goal: TrainingGoal): Long {
+        autoFinishExpiredSessionIfNeeded()
         val existing = workoutDao.getActiveSessionOnce()
         if (existing != null) return existing.id
         return workoutDao.insertSession(
@@ -239,8 +262,14 @@ class WorkoutRepository(
     private fun normalizeExerciseName(raw: String): String =
         raw.lowercase().replace(Regex("[^a-z0-9]"), "")
 
-    suspend fun finishSession(sessionId: Long) {
-        workoutDao.finishSession(sessionId, System.currentTimeMillis())
+    suspend fun finishSession(sessionId: Long, nowEpochMs: Long = System.currentTimeMillis()) {
+        val active = workoutDao.getActiveSessionOnce()
+        val completedAt = if (active != null && active.id == sessionId) {
+            minOf(nowEpochMs, active.startedAtEpochMs + AUTO_FINISH_WORKOUT_MS)
+        } else {
+            nowEpochMs
+        }
+        workoutDao.finishSession(sessionId, completedAt)
     }
 
     suspend fun discardSession(sessionId: Long) {
@@ -1383,6 +1412,8 @@ class WorkoutRepository(
     companion object {
         const val COMPOUND_REST_SECONDS = 150
         const val ISOLATION_REST_SECONDS = 75
+        const val AUTO_FINISH_WORKOUT_MINUTES = 150
+        const val AUTO_FINISH_WORKOUT_MS = AUTO_FINISH_WORKOUT_MINUTES * 60_000L
 
         private data class DoubleMuscleExerciseSpec(
             val slug: String,
