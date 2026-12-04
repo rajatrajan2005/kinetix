@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import com.example.ai.SuggestedPlanMeal
 import com.example.data.local.dao.NutritionDao
 import com.example.data.local.dao.UserProfileDao
 import com.example.data.local.entity.EverydayDietItemEntity
@@ -7,9 +8,12 @@ import com.example.data.local.entity.FoodItemCacheEntity
 import com.example.data.local.entity.FoodLogEntity
 import com.example.data.local.entity.UserProfileEntity
 import com.example.data.remote.OpenFoodFactsClient
+import com.example.domain.calculator.DayNutritionSummary
 import com.example.domain.calculator.DietaryPreferenceOverride
 import com.example.domain.calculator.DietOptimizerEngine
 import com.example.domain.calculator.MacroCalculator
+import com.example.domain.calculator.MealBuilderIngredient
+import com.example.domain.calculator.MealCalculatorEngine
 import com.example.domain.model.ActivityLevel
 import com.example.domain.model.MacroTargets
 import com.example.domain.model.MealSlot
@@ -27,6 +31,13 @@ class NutritionRepository(
 ) {
     fun observeTodayLogs(epochDay: Long = LocalDate.now().toEpochDay()): Flow<List<FoodLogEntity>> =
         nutritionDao.observeFoodLogsForDay(epochDay)
+
+    fun observeRecentLoggedDays(
+        days: Int = 30,
+        todayEpochDay: Long = LocalDate.now().toEpochDay()
+    ): Flow<List<DayNutritionSummary>> =
+        nutritionDao.observeAllFoodLogsSince(todayEpochDay - days.coerceAtLeast(1))
+            .map { logs -> MealCalculatorEngine.summarizeLoggedDays(logs) }
 
     fun observeRecentFoods(): Flow<List<FoodItemCacheEntity>> =
         nutritionDao.observeRecentFoods()
@@ -56,6 +67,12 @@ class NutritionRepository(
             )
         }
 
+    fun observeUserProfile(): Flow<UserProfileEntity> =
+        userProfileDao.observeProfile().map { it ?: UserProfileEntity() }
+
+    suspend fun getUserProfileOnce(): UserProfileEntity =
+        userProfileDao.getProfile() ?: UserProfileEntity()
+
     fun observeEverydayDietItems(): Flow<List<EverydayDietItemEntity>> =
         nutritionDao.observeEverydayDietItems()
 
@@ -78,30 +95,334 @@ class NutritionRepository(
         }
     }
 
-    suspend fun importEverydayDietFromDay(epochDay: Long): Int {
+    suspend fun importEverydayDietFromDay(epochDay: Long, append: Boolean = false): Int {
         val logs = nutritionDao.getFoodLogsForDayOnce(epochDay)
         if (logs.isEmpty()) return 0
         val now = System.currentTimeMillis()
-        val mapped = logs.mapIndexed { idx, log ->
+        if (!append) {
+            val mapped = logs.mapIndexed { idx, log ->
+                val cached = nutritionDao.getCachedFoodByKey(log.foodKey)
+                EverydayDietItemEntity(
+                    foodKey = log.foodKey,
+                    foodName = log.foodName,
+                    mealSlot = log.mealSlot,
+                    grams = log.grams.coerceAtLeast(1.0),
+                    kcal = log.kcal,
+                    proteinG = log.proteinG,
+                    carbsG = log.carbsG,
+                    fatG = log.fatG,
+                    servingSizeG = cached?.servingSizeG ?: if (log.foodKey.startsWith("custom_total_")) 100.0 else log.grams.coerceAtLeast(1.0),
+                    servingLabel = cached?.brand ?: "",
+                    isLocked = false,
+                    sortOrder = idx,
+                    updatedAtEpochMs = now
+                )
+            }
+            nutritionDao.replaceEverydayDietItems(mapped)
+            return mapped.size
+        }
+
+        val existing = nutritionDao.getEverydayDietItemsOnce().toMutableList()
+        var nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        var addedOrMerged = 0
+        for (log in logs) {
             val cached = nutritionDao.getCachedFoodByKey(log.foodKey)
-            EverydayDietItemEntity(
-                foodKey = log.foodKey,
-                foodName = log.foodName,
-                mealSlot = log.mealSlot,
-                grams = log.grams.coerceAtLeast(1.0),
-                kcal = log.kcal,
-                proteinG = log.proteinG,
-                carbsG = log.carbsG,
-                fatG = log.fatG,
-                servingSizeG = cached?.servingSizeG ?: if (log.foodKey.startsWith("custom_total_")) 100.0 else log.grams.coerceAtLeast(1.0),
-                servingLabel = cached?.brand ?: "",
-                isLocked = false,
-                sortOrder = idx,
-                updatedAtEpochMs = now
+            val matchIdx = existing.indexOfFirst {
+                it.foodKey == log.foodKey && it.mealSlot == log.mealSlot && !it.isLocked
+            }
+            if (matchIdx >= 0) {
+                val cur = existing[matchIdx]
+                val updated = cur.copy(
+                    grams = cur.grams + log.grams.coerceAtLeast(1.0),
+                    kcal = cur.kcal + log.kcal,
+                    proteinG = cur.proteinG + log.proteinG,
+                    carbsG = cur.carbsG + log.carbsG,
+                    fatG = cur.fatG + log.fatG,
+                    updatedAtEpochMs = now
+                )
+                existing[matchIdx] = updated
+                nutritionDao.updateEverydayDietItem(updated)
+            } else {
+                val inserted = EverydayDietItemEntity(
+                    foodKey = log.foodKey,
+                    foodName = log.foodName,
+                    mealSlot = log.mealSlot,
+                    grams = log.grams.coerceAtLeast(1.0),
+                    kcal = log.kcal,
+                    proteinG = log.proteinG,
+                    carbsG = log.carbsG,
+                    fatG = log.fatG,
+                    servingSizeG = cached?.servingSizeG ?: if (log.foodKey.startsWith("custom_total_")) 100.0 else log.grams.coerceAtLeast(1.0),
+                    servingLabel = cached?.brand ?: "",
+                    isLocked = false,
+                    sortOrder = nextOrder++,
+                    updatedAtEpochMs = now
+                )
+                existing.add(inserted)
+                nutritionDao.insertEverydayDietItem(inserted)
+            }
+            addedOrMerged++
+        }
+        return addedOrMerged
+    }
+
+    suspend fun repeatDayLogsToTargetDay(
+        sourceEpochDay: Long,
+        targetEpochDay: Long = LocalDate.now().toEpochDay()
+    ): Int {
+        val sourceLogs = nutritionDao.getFoodLogsForDayOnce(sourceEpochDay)
+        if (sourceLogs.isEmpty()) return 0
+        val now = System.currentTimeMillis()
+        val copied = sourceLogs.mapIndexed { idx, log ->
+            log.copy(
+                id = 0,
+                dateEpochDay = targetEpochDay,
+                loggedAtEpochMs = now + idx
             )
         }
-        nutritionDao.replaceEverydayDietItems(mapped)
-        return mapped.size
+        nutritionDao.insertFoodLogs(copied)
+        copied.map { it.foodKey }.distinct().forEach { key ->
+            nutritionDao.markFoodUsed(key, now)
+        }
+        return copied.size
+    }
+
+    suspend fun copySingleLogToDay(
+        log: FoodLogEntity,
+        targetEpochDay: Long = LocalDate.now().toEpochDay()
+    ) {
+        val now = System.currentTimeMillis()
+        nutritionDao.insertFoodLog(
+            log.copy(
+                id = 0,
+                dateEpochDay = targetEpochDay,
+                loggedAtEpochMs = now
+            )
+        )
+        nutritionDao.markFoodUsed(log.foodKey, now)
+    }
+
+    suspend fun addCalculatedMealToEverydayDiet(
+        name: String,
+        totalKcal: Double,
+        totalProteinG: Double,
+        totalCarbsG: Double,
+        totalFatG: Double,
+        mealSlot: MealSlot,
+        ingredients: List<MealBuilderIngredient>
+    ): Int {
+        if (ingredients.isNotEmpty()) {
+            val existing = nutritionDao.getEverydayDietItemsOnce().toMutableList()
+            var nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
+            val now = System.currentTimeMillis()
+            for (ing in ingredients) {
+                // Ensure custom/AI-estimated ingredients also exist in cache so swaps/previews can look them up
+                val cached = nutritionDao.getCachedFoodByKey(ing.foodKey)
+                if (cached == null) {
+                    nutritionDao.upsertFoodCache(
+                        listOf(
+                            FoodItemCacheEntity(
+                                barcodeOrKey = ing.foodKey,
+                                name = ing.name,
+                                brand = ing.servingLabel.ifBlank { "Calculated" },
+                                kcalPer100g = ing.kcalPer100g,
+                                proteinPer100g = ing.proteinPer100g,
+                                carbsPer100g = ing.carbsPer100g,
+                                fatPer100g = ing.fatPer100g,
+                                servingSizeG = ing.servingSizeG.coerceAtLeast(1.0),
+                                cachedAtEpochMs = now,
+                                lastUsedAtEpochMs = now,
+                                isCustom = 1
+                            )
+                        )
+                    )
+                }
+                val item = EverydayDietItemEntity(
+                    foodKey = ing.foodKey,
+                    foodName = ing.name,
+                    mealSlot = mealSlot.name,
+                    grams = ing.grams.coerceAtLeast(1.0),
+                    kcal = ing.kcal,
+                    proteinG = ing.proteinG,
+                    carbsG = ing.carbsG,
+                    fatG = ing.fatG,
+                    servingSizeG = ing.servingSizeG.coerceAtLeast(1.0),
+                    servingLabel = ing.servingLabel,
+                    isLocked = false,
+                    sortOrder = nextOrder++,
+                    updatedAtEpochMs = now
+                )
+                nutritionDao.insertEverydayDietItem(item)
+            }
+            return ingredients.size
+        }
+
+        val saved = saveCustomMealTotal(
+            name = name,
+            totalKcal = totalKcal,
+            totalProteinG = totalProteinG,
+            totalCarbsG = totalCarbsG,
+            totalFatG = totalFatG,
+            mealSlot = mealSlot,
+            alsoLog = false
+        )
+        addFoodToEverydayDiet(saved, grams = 100.0, mealSlot = mealSlot)
+        return 1
+    }
+
+    suspend fun logTailoredMealToDay(
+        meal: SuggestedPlanMeal,
+        epochDay: Long = LocalDate.now().toEpochDay()
+    ) {
+        logDirectMealTotal(
+            name = meal.name,
+            totalKcal = meal.kcal.toDouble(),
+            totalProteinG = meal.proteinG,
+            totalCarbsG = meal.carbsG,
+            totalFatG = meal.fatG,
+            mealSlot = meal.mealSlot,
+            epochDay = epochDay
+        )
+    }
+
+    suspend fun logTailoredMealPlanToDay(
+        meals: List<SuggestedPlanMeal>,
+        epochDay: Long = LocalDate.now().toEpochDay()
+    ): Int {
+        if (meals.isEmpty()) return 0
+        val now = System.currentTimeMillis()
+        val logs = meals.mapIndexed { idx, meal ->
+            val cleanName = meal.name.trim().ifBlank { "Suggested Meal" }
+            val slug = cleanName.lowercase().replace(Regex("[^a-z0-9]"), "_").ifBlank { "meal" }
+            val p = meal.proteinG.coerceAtLeast(0.0)
+            val c = meal.carbsG.coerceAtLeast(0.0)
+            val f = meal.fatG.coerceAtLeast(0.0)
+            val kcal = if (meal.kcal > 0) meal.kcal else ((p * 4.0) + (c * 4.0) + (f * 9.0)).roundToInt()
+            FoodLogEntity(
+                dateEpochDay = epochDay,
+                foodKey = "custom_total_ai_${slug}_${now + idx}",
+                foodName = cleanName,
+                grams = 100.0,
+                kcal = kcal,
+                proteinG = p,
+                carbsG = c,
+                fatG = f,
+                mealSlot = meal.mealSlot.name,
+                loggedAtEpochMs = now + idx
+            )
+        }
+        nutritionDao.insertFoodLogs(logs)
+        return logs.size
+    }
+
+    suspend fun addSuggestedMealToEverydayDiet(meal: SuggestedPlanMeal): Long {
+        val now = System.currentTimeMillis()
+        val cleanName = meal.name.trim().ifBlank { "Suggested Meal" }
+        val slug = cleanName.lowercase().replace(Regex("[^a-z0-9]"), "_").ifBlank { "meal" }
+        val p = meal.proteinG.coerceAtLeast(0.0)
+        val c = meal.carbsG.coerceAtLeast(0.0)
+        val f = meal.fatG.coerceAtLeast(0.0)
+        val kcal = if (meal.kcal > 0) meal.kcal else ((p * 4.0) + (c * 4.0) + (f * 9.0)).roundToInt()
+        val key = "custom_total_ai_${slug}_$now"
+
+        nutritionDao.upsertFoodCache(
+            listOf(
+                FoodItemCacheEntity(
+                    barcodeOrKey = key,
+                    name = cleanName,
+                    brand = meal.servingSummary.ifBlank { "AI Plan" },
+                    kcalPer100g = kcal.toDouble(),
+                    proteinPer100g = p,
+                    carbsPer100g = c,
+                    fatPer100g = f,
+                    servingSizeG = 100.0,
+                    cachedAtEpochMs = now,
+                    lastUsedAtEpochMs = now,
+                    isCustom = 1
+                )
+            )
+        )
+        val existing = nutritionDao.getEverydayDietItemsOnce()
+        val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        return nutritionDao.insertEverydayDietItem(
+            EverydayDietItemEntity(
+                foodKey = key,
+                foodName = cleanName,
+                mealSlot = meal.mealSlot.name,
+                grams = 100.0,
+                kcal = kcal,
+                proteinG = p,
+                carbsG = c,
+                fatG = f,
+                servingSizeG = 100.0,
+                servingLabel = meal.servingSummary,
+                isLocked = false,
+                sortOrder = nextOrder,
+                updatedAtEpochMs = now
+            )
+        )
+    }
+
+    suspend fun setTailoredMealPlanAsEverydayDiet(
+        meals: List<SuggestedPlanMeal>,
+        replaceExisting: Boolean
+    ): Int {
+        if (meals.isEmpty()) return 0
+        val now = System.currentTimeMillis()
+        val startOrder = if (replaceExisting) {
+            0
+        } else {
+            (nutritionDao.getEverydayDietItemsOnce().maxOfOrNull { it.sortOrder } ?: -1) + 1
+        }
+        val cachedItems = mutableListOf<FoodItemCacheEntity>()
+        val dietItems = meals.mapIndexed { idx, meal ->
+            val cleanName = meal.name.trim().ifBlank { "Suggested Meal" }
+            val slug = cleanName.lowercase().replace(Regex("[^a-z0-9]"), "_").ifBlank { "meal" }
+            val ts = now + idx
+            val key = "custom_total_ai_${slug}_$ts"
+            val p = meal.proteinG.coerceAtLeast(0.0)
+            val c = meal.carbsG.coerceAtLeast(0.0)
+            val f = meal.fatG.coerceAtLeast(0.0)
+            val kcal = if (meal.kcal > 0) meal.kcal else ((p * 4.0) + (c * 4.0) + (f * 9.0)).roundToInt()
+
+            cachedItems.add(
+                FoodItemCacheEntity(
+                    barcodeOrKey = key,
+                    name = cleanName,
+                    brand = meal.servingSummary.ifBlank { "AI Plan" },
+                    kcalPer100g = kcal.toDouble(),
+                    proteinPer100g = p,
+                    carbsPer100g = c,
+                    fatPer100g = f,
+                    servingSizeG = 100.0,
+                    cachedAtEpochMs = ts,
+                    lastUsedAtEpochMs = ts,
+                    isCustom = 1
+                )
+            )
+            EverydayDietItemEntity(
+                foodKey = key,
+                foodName = cleanName,
+                mealSlot = meal.mealSlot.name,
+                grams = 100.0,
+                kcal = kcal,
+                proteinG = p,
+                carbsG = c,
+                fatG = f,
+                servingSizeG = 100.0,
+                servingLabel = meal.servingSummary,
+                isLocked = false,
+                sortOrder = startOrder + idx,
+                updatedAtEpochMs = ts
+            )
+        }
+        nutritionDao.upsertFoodCache(cachedItems)
+        if (replaceExisting) {
+            nutritionDao.replaceEverydayDietItems(dietItems)
+        } else {
+            nutritionDao.insertEverydayDietItems(dietItems)
+        }
+        return dietItems.size
     }
 
     suspend fun importEverydayDietFromTodayOrLatest(
@@ -373,6 +694,38 @@ class NutritionRepository(
             mealSlot = mealSlot,
             alsoLog = true,
             epochDay = epochDay
+        )
+    }
+
+    suspend fun logDirectMealTotal(
+        name: String,
+        totalKcal: Double,
+        totalProteinG: Double,
+        totalCarbsG: Double,
+        totalFatG: Double,
+        mealSlot: MealSlot,
+        epochDay: Long = LocalDate.now().toEpochDay()
+    ) {
+        val now = System.currentTimeMillis()
+        val cleanName = name.trim().ifBlank { "Calculated Meal" }
+        val p = totalProteinG.coerceAtLeast(0.0)
+        val c = totalCarbsG.coerceAtLeast(0.0)
+        val f = totalFatG.coerceAtLeast(0.0)
+        val resolvedKcal = if (totalKcal > 0.0) totalKcal else (p * 4.0) + (c * 4.0) + (f * 9.0)
+        val slug = cleanName.lowercase().replace(Regex("[^a-z0-9]"), "_").ifBlank { "meal" }
+        nutritionDao.insertFoodLog(
+            FoodLogEntity(
+                dateEpochDay = epochDay,
+                foodKey = "custom_total_${slug}_$now",
+                foodName = cleanName,
+                grams = 100.0,
+                kcal = resolvedKcal.roundToInt(),
+                proteinG = p,
+                carbsG = c,
+                fatG = f,
+                mealSlot = mealSlot.name,
+                loggedAtEpochMs = now
+            )
         )
     }
 

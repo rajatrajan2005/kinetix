@@ -1,6 +1,14 @@
 package com.example.di
 
 import android.content.Context
+import com.example.ai.DietOptimizerAi
+import com.example.ai.FirebaseAiDietOptimizerClient
+import com.example.ai.FirebaseAiMealEstimatorClient
+import com.example.ai.FirebaseAiMealPlannerClient
+import com.example.ai.FirebaseAiWorkoutCoachClient
+import com.example.ai.MealEstimator
+import com.example.ai.MealPlanner
+import com.example.ai.WorkoutCoach
 import com.example.data.local.KinetixDatabase
 import com.example.data.remote.OpenFoodFactsClient
 import com.example.data.repository.NutritionRepository
@@ -32,6 +40,22 @@ class AppContainer private constructor(appContext: Context) {
 
     private val openFoodFactsClient: OpenFoodFactsClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         OpenFoodFactsClient()
+    }
+
+    val mealEstimator: MealEstimator by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        FirebaseAiMealEstimatorClient()
+    }
+
+    val mealPlanner: MealPlanner by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        FirebaseAiMealPlannerClient()
+    }
+
+    val dietOptimizerAi: DietOptimizerAi by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        FirebaseAiDietOptimizerClient()
+    }
+
+    val workoutCoach: WorkoutCoach by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        FirebaseAiWorkoutCoachClient()
     }
 
     val waterAlarmScheduler: WaterAlarmScheduler by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {

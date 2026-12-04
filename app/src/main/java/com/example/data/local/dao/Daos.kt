@@ -352,6 +352,9 @@ interface NutritionDao {
     @Query("SELECT * FROM food_logs WHERE dateEpochDay = :epochDay ORDER BY loggedAtEpochMs ASC")
     suspend fun getFoodLogsForDayOnce(epochDay: Long): List<FoodLogEntity>
 
+    @Query("SELECT * FROM food_logs WHERE dateEpochDay >= :minEpochDay ORDER BY dateEpochDay DESC, loggedAtEpochMs DESC")
+    fun observeAllFoodLogsSince(minEpochDay: Long): Flow<List<FoodLogEntity>>
+
     @Query("SELECT MAX(dateEpochDay) FROM food_logs")
     fun observeLatestLoggedEpochDay(): Flow<Long?>
 

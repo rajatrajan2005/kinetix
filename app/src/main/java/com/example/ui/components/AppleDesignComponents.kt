@@ -97,6 +97,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.ui.theme.KinetixTokens
 import com.example.ui.theme.LocalHapticsEnabled
 import com.example.ui.theme.performKinetixHaptic
@@ -309,15 +310,21 @@ fun <T> SegmentedControl(
                             .testTag("${tagPrefix}_${labelFor(option)}"),
                         contentAlignment = Alignment.Center
                     ) {
+                        val labelStyle = if (options.size >= 5) {
+                            MaterialTheme.typography.labelMedium
+                        } else {
+                            MaterialTheme.typography.labelLarge
+                        }
                         Text(
                             text = labelFor(option),
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                            style = labelStyle.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                letterSpacing = if (options.size >= 5) 0.sp else labelStyle.letterSpacing
                             ),
                             color = if (isSelected) KinetixTokens.Colors.TextPrimary else KinetixTokens.Colors.TextSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 6.dp)
+                            modifier = Modifier.padding(horizontal = if (options.size >= 5) 3.dp else 6.dp)
                         )
                     }
                 }

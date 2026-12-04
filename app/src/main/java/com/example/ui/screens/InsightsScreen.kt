@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.AddAPhoto
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.FitnessCenter
+import androidx.compose.material.icons.outlined.LocalFireDepartment
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -57,10 +58,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.entity.CycleLogEntity
 import com.example.data.local.entity.ProgressPhotoEntity
+import com.example.domain.calculator.CalorieBurnCalculator
 import com.example.domain.calculator.CycleCalculator
 import com.example.domain.model.WeightUnit
 import com.example.ui.components.AppleCollapsedNavBar
@@ -172,6 +176,20 @@ fun InsightsScreen(
         }
     }
 
+    val burnBarEntries = remember(todayState.recentDailyBurn) {
+        todayState.recentDailyBurn.map { pt ->
+            BarEntry(
+                label = pt.dateLabel,
+                value = pt.totalBurnKcal.toFloat(),
+                valueText = "${pt.totalBurnKcal} kcal (${pt.workoutBurnKcal}w + ${pt.stepBurnKcal}s)"
+            )
+        }
+    }
+    val avgDailyBurn = remember(todayState.recentDailyBurn) {
+        if (todayState.recentDailyBurn.isEmpty()) 0
+        else kotlin.math.round(todayState.recentDailyBurn.map { it.totalBurnKcal }.average()).toInt()
+    }
+
     val cycleSummary = remember(cycleLogs, todayState.profile) {
         if (todayState.profile.trackCycle == 1) {
             CycleCalculator.summarize(
@@ -247,6 +265,89 @@ fun InsightsScreen(
                         entries = stepBarEntries,
                         goalValue = todayState.stepGoal.toFloat(),
                         emptyMessage = "Enable step counting to chart your daily step bars."
+                    )
+                }
+            }
+
+            // 2b. Active Calorie Burn Breakdown & 7-Day Trend
+            item(key = "active_calorie_burn") {
+                Card {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("insights_active_burn_card"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.LocalFireDepartment,
+                            contentDescription = "Active calorie burn",
+                            tint = ringColors.calories.base,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Active Calorie Burn",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = KinetixTokens.Colors.TextPrimary
+                            )
+                            Text(
+                                text = "Workouts + steps · Net calories keep food target intact",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = KinetixTokens.Colors.TextSecondary
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            BurnStatTile(
+                                label = "Workout Burn",
+                                value = "${todayState.workoutBurnKcal} kcal",
+                                valueColor = ringColors.calories.base,
+                                modifier = Modifier.weight(1f)
+                            )
+                            BurnStatTile(
+                                label = "Step Burn",
+                                value = "${todayState.stepBurnKcal} kcal",
+                                valueColor = ringColors.steps.base,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            BurnStatTile(
+                                label = "Total Active Burn",
+                                value = "${todayState.totalBurnKcal} kcal",
+                                valueColor = KinetixTokens.Colors.TextPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            BurnStatTile(
+                                label = "Net Calories",
+                                value = "${todayState.netKcal} kcal",
+                                valueColor = KinetixTokens.Colors.TextPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = "7-Day Active Burn",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = KinetixTokens.Colors.TextPrimary
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    InteractiveBarChart(
+                        entries = if (burnBarEntries.any { it.value > 0f }) burnBarEntries else emptyList(),
+                        goalValue = 0f,
+                        goalLabel = if (avgDailyBurn > 0) "7D AVG $avgDailyBurn kcal" else null,
+                        highlightColor = ringColors.calories.base,
+                        emptyMessage = "Complete a workout or track steps to view your 7-day calorie burn."
                     )
                 }
             }
@@ -581,6 +682,11 @@ fun InsightsScreen(
             } else {
                 items(workoutState.completedSessions, key = { it.id }) { session ->
                     val sets = workoutState.historySetsBySession[session.id].orEmpty()
+                    val burn = workoutState.sessionBurnById[session.id] ?: CalorieBurnCalculator.calculateWorkoutBurn(
+                        session = session,
+                        sets = sets,
+                        weightKg = todayState.profile.weightKg
+                    )
                     val dateText = Instant.ofEpochMilli(session.startedAtEpochMs)
                         .atZone(ZoneId.systemDefault())
                         .format(dateFormatter)
@@ -601,12 +707,22 @@ fun InsightsScreen(
                                 color = KinetixTokens.Colors.TextSecondary
                             )
                         }
-                        Spacer(Modifier.height(4.dp))
-                        StatChip(
-                            text = "${sets.size} sets · ${session.trainingGoalSnapshot}",
-                            foregroundColor = KinetixTokens.Colors.Accent,
-                            backgroundColor = KinetixTokens.Colors.AccentSoft
-                        )
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            StatChip(
+                                text = "~${burn.totalKcal} kcal burned",
+                                foregroundColor = ringColors.calories.base,
+                                backgroundColor = ringColors.calories.track
+                            )
+                            StatChip(
+                                text = "${burn.durationMinutes} min · ${sets.size} sets · ${burn.intensityLabel} · ${session.trainingGoalSnapshot}",
+                                foregroundColor = KinetixTokens.Colors.Accent,
+                                backgroundColor = KinetixTokens.Colors.AccentSoft
+                            )
+                        }
                     }
                 }
             }
@@ -819,6 +935,40 @@ fun InsightsScreen(
                 )
                 Spacer(Modifier.height(12.dp))
             }
+        }
+    }
+}
+
+@Composable
+private fun BurnStatTile(
+    label: String,
+    value: String,
+    valueColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = KinetixTokens.Radius.NestedShape,
+        color = KinetixTokens.Colors.Surface2,
+        border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = KinetixTokens.Colors.TextSecondary
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = valueColor
+            )
         }
     }
 }

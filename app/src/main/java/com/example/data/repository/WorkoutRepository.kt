@@ -1,5 +1,7 @@
 package com.example.data.repository
 
+import com.example.ai.SuggestedWorkoutExercise
+import com.example.ai.TailoredWorkoutSuggestion
 import com.example.data.local.dao.ExerciseDao
 import com.example.data.local.dao.SplitDao
 import com.example.data.local.dao.WorkoutDao
@@ -21,6 +23,7 @@ import com.example.domain.model.SportDiscipline
 import com.example.domain.model.TrainingGoal
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.util.concurrent.TimeUnit
 
@@ -142,6 +145,99 @@ class WorkoutRepository(
             )
         )
     }
+
+    suspend fun startCustomSession(sessionTitle: String, goal: TrainingGoal): Long {
+        val existing = workoutDao.getActiveSessionOnce()
+        if (existing != null) return existing.id
+        return workoutDao.insertSession(
+            WorkoutSessionEntity(
+                splitDayId = -1L,
+                splitDayName = sessionTitle.trim().ifBlank { "AI Tailored Workout" },
+                startedAtEpochMs = System.currentTimeMillis(),
+                isActive = 1,
+                trainingGoalSnapshot = goal.name
+            )
+        )
+    }
+
+    suspend fun resolveOrCreateExercise(suggested: SuggestedWorkoutExercise): ExerciseEntity {
+        val all = observeAllExercises().first()
+        val target = normalizeExerciseName(suggested.name)
+        val exact = all.firstOrNull { normalizeExerciseName(it.name) == target }
+        if (exact != null) return exact
+        val containsMatch = all.firstOrNull { ex ->
+            val candidate = normalizeExerciseName(ex.name)
+            candidate.isNotBlank() && target.isNotBlank() &&
+                (candidate.contains(target) || target.contains(candidate))
+        }
+        if (containsMatch != null) return containsMatch
+        val cleanGroup = TrainingTuningCalculator.normalizeMuscleGroup(suggested.muscleGroup)
+            .ifBlank { "Chest" }
+        return createCustomExercise(
+            name = suggested.name,
+            muscleGroup = cleanGroup,
+            muscleHead = cleanGroup,
+            equipment = "Gym",
+            mechanic = "Compound",
+            instructions = suggested.notes.ifBlank {
+                "Focus on full range of motion and controlled eccentric tempo."
+            }
+        )
+    }
+
+    suspend fun saveAiWorkoutAsSplitDay(
+        suggestion: TailoredWorkoutSuggestion,
+        resolvedPairs: List<Pair<ExerciseEntity, SuggestedWorkoutExercise>>
+    ): Long {
+        val existingDays = splitDao.getSplitDaysOnce()
+        val musclesCsv = resolvedPairs
+            .map { (entity, spec) -> spec.muscleGroup.ifBlank { entity.muscleGroup } }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString(", ")
+        val notes = listOf(suggestion.intensityGuidance, suggestion.activityAdaptationNote)
+            .filter { it.isNotBlank() }
+            .joinToString(" · ")
+            .take(240)
+        val newDayId = splitDao.insertDay(
+            SplitDayEntity(
+                name = suggestion.workoutTitle.trim().ifBlank { "AI Tailored Workout" },
+                dayOrder = existingDays.size,
+                targetMusclesCsv = musclesCsv,
+                notes = notes,
+                isRestDay = false
+            )
+        )
+        resolvedPairs.forEachIndexed { idx, (entity, spec) ->
+            val setsCount = spec.sets.coerceIn(1, 8)
+            val repMin = spec.repMin.coerceIn(1, 30)
+            val repMax = spec.repMax.coerceIn(repMin, 40)
+            val restSecs = spec.restSeconds.coerceIn(30, 300)
+            val splitExId = splitDao.insertSplitExercise(
+                SplitExerciseEntity(
+                    splitDayId = newDayId,
+                    exerciseId = entity.id,
+                    exerciseName = entity.name,
+                    muscleGroup = entity.muscleGroup,
+                    muscleHead = entity.muscleHead,
+                    sortOrder = idx,
+                    targetSets = setsCount,
+                    repMin = repMin,
+                    repMax = repMax,
+                    restSeconds = restSecs,
+                    secondaryMusclesCsv = entity.secondaryMuscles,
+                    equipment = entity.equipment,
+                    notes = spec.notes.trim(),
+                    isCustom = entity.isCustom == 1
+                )
+            )
+            seedDefaultSetsForSplitExercise(splitExId, setsCount, repMax)
+        }
+        return newDayId
+    }
+
+    private fun normalizeExerciseName(raw: String): String =
+        raw.lowercase().replace(Regex("[^a-z0-9]"), "")
 
     suspend fun finishSession(sessionId: Long) {
         workoutDao.finishSession(sessionId, System.currentTimeMillis())

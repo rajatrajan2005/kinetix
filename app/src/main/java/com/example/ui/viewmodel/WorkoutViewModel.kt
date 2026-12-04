@@ -4,6 +4,11 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.ai.FirebaseAiWorkoutCoachClient
+import com.example.ai.TailoredWorkoutSuggestion
+import com.example.ai.WorkoutCoach
+import com.example.ai.WorkoutFocusOption
+import com.example.ai.WorkoutProfileInput
 import com.example.data.local.entity.ExerciseEntity
 import com.example.data.local.entity.ExerciseOverrideEntity
 import com.example.data.local.entity.GoalRepProfileEntity
@@ -15,11 +20,15 @@ import com.example.data.local.entity.WorkoutSessionEntity
 import com.example.data.local.entity.WorkoutSetEntity
 import com.example.data.repository.UserProfileRepository
 import com.example.data.repository.WorkoutRepository
+import com.example.domain.calculator.CalorieBurnCalculator
 import com.example.domain.calculator.TrainingTuningCalculator
+import com.example.domain.calculator.WorkoutBurnBreakdown
+import com.example.domain.model.ActivityLevel
 import com.example.domain.model.MuscleWeeklyVolume
 import com.example.domain.model.OverloadSuggestion
 import com.example.domain.model.SetRepPrescription
 import com.example.domain.model.SetType
+import com.example.domain.model.Sex
 import com.example.domain.model.SplitGoalDiffItem
 import com.example.domain.model.SplitPreset
 import com.example.domain.model.SportDiscipline
@@ -82,9 +91,24 @@ data class RestTimerState(
 )
 
 @Immutable
+data class FinishedWorkoutSummary(
+    val sessionName: String,
+    val burn: WorkoutBurnBreakdown
+)
+
+sealed interface AiWorkoutCoachUiState {
+    data object Idle : AiWorkoutCoachUiState
+    data object Loading : AiWorkoutCoachUiState
+    data class Success(val suggestion: TailoredWorkoutSuggestion) : AiWorkoutCoachUiState
+    data class Error(val message: String) : AiWorkoutCoachUiState
+}
+
+@Immutable
 data class WorkoutUiState(
     val trainingGoal: TrainingGoal = TrainingGoal.HYPERTROPHY,
+    val activityLevelLabel: String = ActivityLevel.MODERATE.label,
     val weightUnit: WeightUnit = WeightUnit.KG,
+    val profileWeightKg: Double = 76.0,
     val defaultRestSeconds: Int = 90,
     val hapticsEnabled: Boolean = true,
     val prescription: SetRepPrescription = TrainingTuningCalculator.prescriptionFor(TrainingGoal.HYPERTROPHY),
@@ -102,6 +126,8 @@ data class WorkoutUiState(
     val selectedActiveExerciseId: String? = null,
     val completedSessions: List<WorkoutSessionEntity> = emptyList(),
     val historySetsBySession: Map<Long, List<WorkoutSetEntity>> = emptyMap(),
+    val sessionBurnById: Map<Long, WorkoutBurnBreakdown> = emptyMap(),
+    val lastFinishedWorkoutSummary: FinishedWorkoutSummary? = null,
     val weeklyVolume: List<MuscleWeeklyVolume> = emptyList(),
     val restTimer: RestTimerState = RestTimerState(),
     val mediaState: MediaPlaybackUiState = MediaPlaybackUiState(),
@@ -113,14 +139,18 @@ data class WorkoutUiState(
     val selectedHead: String = "",
     val pickerQuery: String = "",
     val filteredExercises: List<ExerciseEntity> = emptyList(),
-    val allExercises: List<ExerciseEntity> = emptyList()
+    val allExercises: List<ExerciseEntity> = emptyList(),
+    val selectedCoachFocus: WorkoutFocusOption = WorkoutFocusOption.AUTO,
+    val coachState: AiWorkoutCoachUiState = AiWorkoutCoachUiState.Idle,
+    val coachStatusMessage: String? = null
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class WorkoutViewModel(
     private val workoutRepository: WorkoutRepository,
     private val userProfileRepository: UserProfileRepository,
-    private val mediaControlRepository: MediaControlRepository
+    private val mediaControlRepository: MediaControlRepository,
+    private val workoutCoach: WorkoutCoach = FirebaseAiWorkoutCoachClient()
 ) : ViewModel() {
 
     private val adHocExercisesFlow = MutableStateFlow<List<ExerciseEntity>>(emptyList())
@@ -133,12 +163,17 @@ class WorkoutViewModel(
     private val pendingPermanentFlow = MutableStateFlow<ExerciseEntity?>(null)
     private val inspectedExerciseFlow = MutableStateFlow<ExerciseEntity?>(null)
     private val pendingGoalDiffFlow = MutableStateFlow<Pair<GoalRepProfileEntity, List<SplitGoalDiffItem>>?>(null)
+    private val lastFinishedSummaryFlow = MutableStateFlow<FinishedWorkoutSummary?>(null)
+    private val coachFocusFlow = MutableStateFlow(WorkoutFocusOption.AUTO)
+    private val coachStateFlow = MutableStateFlow<AiWorkoutCoachUiState>(AiWorkoutCoachUiState.Idle)
+    private val coachStatusFlow = MutableStateFlow<String?>(null)
 
     private val selectedMuscleFlow = MutableStateFlow("")
     private val selectedHeadFlow = MutableStateFlow("")
     private val pickerQueryFlow = MutableStateFlow("")
 
     private var timerJob: Job? = null
+    private var coachJob: Job? = null
 
     private val activeSetsFlow = workoutRepository.observeActiveSession().flatMapLatest { session ->
         if (session == null) flowOf(emptyList()) else workoutRepository.observeSetsForSession(session.id)
@@ -166,13 +201,23 @@ class WorkoutViewModel(
         SessionCustomState(adHoc, hidden, configs, selId, inspected)
     }
 
+    private val summaryAndCoachFlow = combine(
+        lastFinishedSummaryFlow,
+        coachFocusFlow,
+        coachStateFlow,
+        coachStatusFlow
+    ) { finishedSummary, focus, coachState, coachStatus ->
+        SummaryAndCoachState(finishedSummary, focus, coachState, coachStatus)
+    }
+
     private val editMetadataFlow = combine(
         workoutRepository.observeAllSplitSets(),
         workoutRepository.observeGoalProfiles(),
         workoutRepository.observeOverridesMap(),
-        pendingGoalDiffFlow
-    ) { sets, profiles, overridesMap, pendingDiff ->
-        EditMetaState(sets, profiles, overridesMap, pendingDiff)
+        pendingGoalDiffFlow,
+        summaryAndCoachFlow
+    ) { sets, profiles, overridesMap, pendingDiff, summaryCoach ->
+        EditMetaState(sets, profiles, overridesMap, pendingDiff, summaryCoach)
     }
 
     private data class SessionCustomState(
@@ -183,11 +228,19 @@ class WorkoutViewModel(
         val inspectedExercise: ExerciseEntity?
     )
 
+    private data class SummaryAndCoachState(
+        val lastFinishedSummary: FinishedWorkoutSummary?,
+        val coachFocus: WorkoutFocusOption,
+        val coachState: AiWorkoutCoachUiState,
+        val coachStatus: String?
+    )
+
     private data class EditMetaState(
         val splitSets: List<SplitSetTemplateEntity>,
         val goalProfiles: List<GoalRepProfileEntity>,
         val overridesMap: Map<String, ExerciseOverrideEntity>,
-        val pendingGoalDiff: Pair<GoalRepProfileEntity, List<SplitGoalDiffItem>>?
+        val pendingGoalDiff: Pair<GoalRepProfileEntity, List<SplitGoalDiffItem>>?,
+        val summaryAndCoach: SummaryAndCoachState
     )
 
     val uiState: StateFlow<WorkoutUiState> = combine(
@@ -248,6 +301,8 @@ class WorkoutViewModel(
 
         val goal = runCatching { TrainingGoal.valueOf(profile.trainingGoal) }
             .getOrDefault(TrainingGoal.HYPERTROPHY)
+        val activityLevel = runCatching { ActivityLevel.valueOf(profile.activityLevel) }
+            .getOrDefault(ActivityLevel.MODERATE)
         val weightUnit = runCatching { WeightUnit.valueOf(profile.weightUnit) }
             .getOrDefault(WeightUnit.KG)
         val sport = runCatching { SportDiscipline.valueOf(profile.sportType) }
@@ -376,9 +431,20 @@ class WorkoutViewModel(
             ?.takeIf { id -> activeBlocks.any { it.exerciseId == id } }
             ?: activeBlocks.firstOrNull()?.exerciseId
 
+        val historyBySession = historySets.groupBy { it.sessionId }
+        val sessionBurnById = completedSessions.associate { sess ->
+            sess.id to CalorieBurnCalculator.calculateWorkoutBurn(
+                session = sess,
+                sets = historyBySession[sess.id].orEmpty(),
+                weightKg = profile.weightKg
+            )
+        }
+
         WorkoutUiState(
             trainingGoal = goal,
+            activityLevelLabel = activityLevel.label,
             weightUnit = weightUnit,
+            profileWeightKg = profile.weightKg,
             defaultRestSeconds = profile.defaultRestSeconds,
             hapticsEnabled = profile.hapticsEnabled == 1,
             prescription = rx,
@@ -395,7 +461,9 @@ class WorkoutViewModel(
             activeBlocks = activeBlocks,
             selectedActiveExerciseId = resolvedActiveId,
             completedSessions = completedSessions,
-            historySetsBySession = historySets.groupBy { it.sessionId },
+            historySetsBySession = historyBySession,
+            sessionBurnById = sessionBurnById,
+            lastFinishedWorkoutSummary = editMeta.summaryAndCoach.lastFinishedSummary,
             weeklyVolume = weeklyVolume,
             restTimer = restTimer,
             mediaState = mediaState,
@@ -407,7 +475,10 @@ class WorkoutViewModel(
             selectedHead = selHead,
             pickerQuery = query,
             filteredExercises = filteredExercises,
-            allExercises = allExercises
+            allExercises = allExercises,
+            selectedCoachFocus = editMeta.summaryAndCoach.coachFocus,
+            coachState = editMeta.summaryAndCoach.coachState,
+            coachStatusMessage = editMeta.summaryAndCoach.coachStatus
         )
     }.stateIn(
         scope = viewModelScope,
@@ -608,9 +679,22 @@ class WorkoutViewModel(
     }
 
     fun finishWorkout() {
-        val sessionId = uiState.value.activeSession?.id ?: return
+        val currentState = uiState.value
+        val session = currentState.activeSession ?: return
+        val loggedSets = currentState.activeBlocks.flatMap { it.loggedSets }
+        val nowMs = System.currentTimeMillis()
+        val burn = CalorieBurnCalculator.calculateWorkoutBurn(
+            session = session.copy(isActive = 0, completedAtEpochMs = nowMs),
+            sets = loggedSets,
+            weightKg = currentState.profileWeightKg,
+            nowEpochMs = nowMs
+        )
         viewModelScope.launch {
-            workoutRepository.finishSession(sessionId)
+            workoutRepository.finishSession(session.id)
+            lastFinishedSummaryFlow.value = FinishedWorkoutSummary(
+                sessionName = session.splitDayName,
+                burn = burn
+            )
             adHocExercisesFlow.value = emptyList()
             hiddenExerciseIdsFlow.value = emptySet()
             sessionConfigsFlow.value = emptyMap()
@@ -618,6 +702,10 @@ class WorkoutViewModel(
             pendingPermanentFlow.value = null
             stopRestTimer()
         }
+    }
+
+    fun dismissFinishedWorkoutSummary() {
+        lastFinishedSummaryFlow.value = null
     }
 
     fun discardWorkout() {
@@ -966,14 +1054,137 @@ class WorkoutViewModel(
         }
     }
 
+    // ---- AI WORKOUT COACH ----
+
+    fun selectCoachFocus(focus: WorkoutFocusOption) {
+        coachFocusFlow.value = focus
+    }
+
+    fun dismissCoachStatus() {
+        coachStatusFlow.value = null
+    }
+
+    fun generateAiWorkoutSuggestion() {
+        coachJob?.cancel()
+        coachJob = viewModelScope.launch {
+            coachStateFlow.value = AiWorkoutCoachUiState.Loading
+            coachStatusFlow.value = null
+            val profile = userProfileRepository.getProfileOnce()
+            val curState = uiState.value
+            val sex = runCatching { Sex.valueOf(profile.sex) }.getOrDefault(Sex.MALE)
+            val activity = runCatching { ActivityLevel.valueOf(profile.activityLevel) }
+                .getOrDefault(ActivityLevel.MODERATE)
+            val goal = runCatching { TrainingGoal.valueOf(profile.trainingGoal) }
+                .getOrDefault(TrainingGoal.HYPERTROPHY)
+            val sport = runCatching { SportDiscipline.valueOf(profile.sportType) }
+                .getOrDefault(SportDiscipline.NONE)
+            val weeklySummary = if (curState.weeklyVolume.isEmpty()) {
+                "No sets logged in last 7 days"
+            } else {
+                curState.weeklyVolume.joinToString(", ") { "${it.muscleGroup}: ${it.hardSets} sets (${it.status.name.lowercase()})" }
+            }
+            val input = WorkoutProfileInput(
+                age = profile.age,
+                sex = sex,
+                weightKg = profile.weightKg,
+                heightCm = profile.heightCm,
+                activityLevel = activity,
+                trainingGoal = goal,
+                sportDiscipline = sport,
+                weeklyVolumeSummary = weeklySummary,
+                focusOption = coachFocusFlow.value
+            )
+            val result = workoutCoach.suggestWorkout(input)
+            result.fold(
+                onSuccess = { suggestion ->
+                    coachStateFlow.value = AiWorkoutCoachUiState.Success(suggestion)
+                },
+                onFailure = { err ->
+                    coachStateFlow.value = AiWorkoutCoachUiState.Error(
+                        err.message ?: "Could not generate workout suggestion right now."
+                    )
+                }
+            )
+        }
+    }
+
+    fun applyAiWorkoutToToday() {
+        val success = coachStateFlow.value as? AiWorkoutCoachUiState.Success ?: return
+        val suggestion = success.suggestion
+        if (suggestion.exercises.isEmpty()) return
+        viewModelScope.launch {
+            val curState = uiState.value
+            val goal = curState.trainingGoal
+            val weightStep = if (curState.weightUnit == WeightUnit.KG) 2.5 else 2.26796
+            val resolvedPairs = suggestion.exercises.map { spec ->
+                workoutRepository.resolveOrCreateExercise(spec) to spec
+            }
+            val wasSessionAlreadyActive = curState.activeSession != null
+            if (!wasSessionAlreadyActive) {
+                workoutRepository.startCustomSession(suggestion.workoutTitle, goal)
+                adHocExercisesFlow.value = emptyList()
+                hiddenExerciseIdsFlow.value = emptySet()
+                sessionConfigsFlow.value = emptyMap()
+            }
+
+            val existingIds = if (wasSessionAlreadyActive) {
+                curState.activeBlocks.map { it.exerciseId }.toSet()
+            } else {
+                emptySet()
+            }
+            val toAppend = resolvedPairs.filter { (entity, _) -> entity.id !in existingIds }
+                .distinctBy { (entity, _) -> entity.id }
+            val currentAdHoc = adHocExercisesFlow.value.toMutableList()
+            val updatedConfigs = sessionConfigsFlow.value.toMutableMap()
+            toAppend.forEach { (entity, spec) ->
+                if (currentAdHoc.none { it.id == entity.id }) {
+                    currentAdHoc.add(entity)
+                }
+                updatedConfigs[entity.id] = ExerciseSessionConfig(
+                    targetSets = spec.sets,
+                    repMin = spec.repMin,
+                    repMax = spec.repMax,
+                    restSeconds = spec.restSeconds,
+                    weightStepKg = weightStep,
+                    note = spec.notes
+                )
+            }
+            adHocExercisesFlow.value = currentAdHoc
+            sessionConfigsFlow.value = updatedConfigs
+            if (!wasSessionAlreadyActive) {
+                selectedActiveExerciseIdFlow.value = resolvedPairs.firstOrNull()?.first?.id
+            }
+            preloadPreviousDataByIds(resolvedPairs.map { it.first.id }, goal)
+            coachStatusFlow.value = if (wasSessionAlreadyActive) {
+                "Added ${toAppend.size} AI exercises to Today's workout."
+            } else {
+                "Started \"${suggestion.workoutTitle}\" (${resolvedPairs.size} exercises)."
+            }
+        }
+    }
+
+    fun saveAiWorkoutToSplit() {
+        val success = coachStateFlow.value as? AiWorkoutCoachUiState.Success ?: return
+        val suggestion = success.suggestion
+        if (suggestion.exercises.isEmpty()) return
+        viewModelScope.launch {
+            val resolvedPairs = suggestion.exercises.map { spec ->
+                workoutRepository.resolveOrCreateExercise(spec) to spec
+            }
+            workoutRepository.saveAiWorkoutAsSplitDay(suggestion, resolvedPairs)
+            coachStatusFlow.value = "Saved \"${suggestion.workoutTitle}\" to your Split."
+        }
+    }
+
     class Factory(
         private val workoutRepository: WorkoutRepository,
         private val userProfileRepository: UserProfileRepository,
-        private val mediaControlRepository: MediaControlRepository
+        private val mediaControlRepository: MediaControlRepository,
+        private val workoutCoach: WorkoutCoach = FirebaseAiWorkoutCoachClient()
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return WorkoutViewModel(workoutRepository, userProfileRepository, mediaControlRepository) as T
+            return WorkoutViewModel(workoutRepository, userProfileRepository, mediaControlRepository, workoutCoach) as T
         }
     }
 }

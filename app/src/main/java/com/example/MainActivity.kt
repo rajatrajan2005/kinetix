@@ -78,6 +78,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ai.configureAppCheck
 import com.example.di.AppContainer
 import com.example.steps.widget.StepsWidgetUpdater
 import com.example.water.widget.WaterWidgetUpdater
@@ -112,6 +113,7 @@ import com.example.ui.viewmodel.WorkoutViewModel
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
             KinetixTheme {
@@ -169,12 +171,16 @@ private fun KinetixRoot() {
         factory = WorkoutViewModel.Factory(
             workoutRepository = container.workoutRepository,
             userProfileRepository = container.userProfileRepository,
-            mediaControlRepository = container.mediaControlRepository
+            mediaControlRepository = container.mediaControlRepository,
+            workoutCoach = container.workoutCoach
         )
     )
     val nutritionVm: NutritionViewModel = viewModel(
         factory = NutritionViewModel.Factory(
-            nutritionRepository = container.nutritionRepository
+            nutritionRepository = container.nutritionRepository,
+            mealEstimator = container.mealEstimator,
+            mealPlanner = container.mealPlanner,
+            dietOptimizerAi = container.dietOptimizerAi
         )
     )
     val settingsVm: SettingsViewModel = viewModel(
@@ -473,7 +479,13 @@ private fun KinetixRoot() {
                                                 onOpenGoalProfiles = { showGoalProfilesSheet = true },
                                                 onImportSplitText = workoutVm::importSplitText,
                                                 onApplySplitPreset = workoutVm::applySplitPreset,
-                                                onSelectSport = workoutVm::selectSport
+                                                onSelectSport = workoutVm::selectSport,
+                                                onDismissFinishedSummary = workoutVm::dismissFinishedWorkoutSummary,
+                                                onSelectCoachFocus = workoutVm::selectCoachFocus,
+                                                onSuggestAiWorkout = workoutVm::generateAiWorkoutSuggestion,
+                                                onApplyAiWorkoutToToday = workoutVm::applyAiWorkoutToToday,
+                                                onSaveAiWorkoutToSplit = workoutVm::saveAiWorkoutToSplit,
+                                                onDismissCoachStatus = workoutVm::dismissCoachStatus
                                             )
                                         }
 
@@ -490,7 +502,26 @@ private fun KinetixRoot() {
                                                 onDeleteCustomFood = nutritionVm::deleteCustomFood,
                                                 onUpdateLog = nutritionVm::updateFoodLog,
                                                 onDeleteLog = nutritionVm::deleteLog,
+                                                onSelectDay = nutritionVm::selectDay,
+                                                onRepeatYesterday = nutritionVm::repeatYesterdayToToday,
+                                                onRepeatDayToToday = nutritionVm::repeatDayToToday,
+                                                onCopyMealToToday = nutritionVm::copyMealToToday,
+                                                onDismissHistoryStatus = nutritionVm::clearHistoryStatus,
+                                                onCalcDescriptionChange = nutritionVm::updateCalcDescription,
+                                                onCalcServingsChange = nutritionVm::updateCalcServings,
+                                                onEstimateMealWithAi = nutritionVm::estimateMealWithAi,
+                                                onLoadAiEstimateIntoBuilder = nutritionVm::loadAiEstimateIntoBuilder,
+                                                onAddIngredientToCalc = nutritionVm::addIngredientToCalculator,
+                                                onStepCalcIngredient = nutritionVm::stepCalculatorIngredient,
+                                                onRemoveCalcIngredient = nutritionVm::removeCalculatorIngredient,
+                                                onUpdateCalcFields = nutritionVm::updateCalculatorFields,
+                                                onLogCalculatedMeal = nutritionVm::logCalculatedMeal,
+                                                onSaveCalculatedMeal = nutritionVm::saveCalculatedMealToMyFoods,
+                                                onAddCalculatedToEverydayDiet = nutritionVm::addCalculatedMealToEverydayDiet,
+                                                onClearCalculator = nutritionVm::clearCalculator,
+                                                onDismissCalculatorStatus = nutritionVm::clearCalculatorStatus,
                                                 onImportEverydayDietFromTodayOrLatest = nutritionVm::importEverydayDietFromTodayOrLatest,
+                                                onImportEverydayDietFromDay = nutritionVm::importEverydayDietFromDay,
                                                 onAddFoodToEverydayDiet = nutritionVm::addFoodToEverydayDiet,
                                                 onStepEverydayDietItem = nutritionVm::stepEverydayDietItem,
                                                 onToggleEverydayDietItemLock = nutritionVm::toggleEverydayDietItemLock,
@@ -499,7 +530,14 @@ private fun KinetixRoot() {
                                                 onRunOptimize = nutritionVm::optimizeEverydayDiet,
                                                 onToggleSmartSwap = nutritionVm::toggleSmartSwap,
                                                 onApplyOptimizedDietToToday = nutritionVm::applyOptimizedDietToToday,
-                                                onDismissOptimizerStatus = nutritionVm::clearOptimizerStatus
+                                                onDismissOptimizerStatus = nutritionVm::clearOptimizerStatus,
+                                                onOptimizeFocusChange = nutritionVm::updateOptimizeFocus,
+                                                onMealPlanFocusChange = nutritionVm::updateMealPlanFocus,
+                                                onGenerateMealPlan = nutritionVm::generateTailoredMealPlan,
+                                                onAddAiMealToToday = nutritionVm::addAiMealToSelectedDay,
+                                                onAddAiMealToDiet = nutritionVm::addAiMealToEverydayDiet,
+                                                onAddFullAiPlanToToday = nutritionVm::addFullAiPlanToToday,
+                                                onUseFullAiPlanAsDiet = nutritionVm::applyFullAiPlanToEverydayDiet
                                             )
                                         }
 

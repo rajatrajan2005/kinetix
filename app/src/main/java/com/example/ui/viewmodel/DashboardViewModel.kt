@@ -11,14 +11,18 @@ import com.example.data.local.entity.StepRecordEntity
 import com.example.data.local.entity.UserProfileEntity
 import com.example.data.local.entity.WaterLogEntity
 import com.example.data.local.entity.WaterScheduleStateEntity
+import com.example.data.local.entity.WorkoutSessionEntity
+import com.example.data.local.entity.WorkoutSetEntity
 import com.example.data.repository.NutritionRepository
 import com.example.data.repository.ProgressAndCycleRepository
 import com.example.data.repository.StepRepository
 import com.example.data.repository.UserProfileRepository
 import com.example.data.repository.WaterRepository
 import com.example.data.repository.WorkoutRepository
+import com.example.domain.calculator.CalorieBurnCalculator
 import com.example.domain.calculator.CycleCalculator
 import com.example.domain.calculator.CycleSummary
+import com.example.domain.calculator.DailyBurnPoint
 import com.example.domain.calculator.MacroCalculator
 import com.example.domain.calculator.TrainingTuningCalculator
 import com.example.domain.calculator.WaterScheduleCalculator
@@ -33,13 +37,19 @@ import com.example.domain.model.TrainingGoal
 import com.example.domain.model.WaterDoseSlot
 import com.example.steps.StepSensorManager
 import com.example.water.WaterAlarmScheduler
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 import java.time.LocalTime
 
 @Immutable
@@ -66,9 +76,15 @@ data class TodayUiState(
     val prescription: SetRepPrescription = TrainingTuningCalculator.prescriptionFor(TrainingGoal.HYPERTROPHY),
     val weeklyVolume: List<MuscleWeeklyVolume> = emptyList(),
     val recentSteps: List<StepRecordEntity> = emptyList(),
-    val cycleSummary: CycleSummary? = null
+    val cycleSummary: CycleSummary? = null,
+    val stepBurnKcal: Int = 0,
+    val workoutBurnKcal: Int = 0,
+    val totalBurnKcal: Int = 0,
+    val netKcal: Int = 0,
+    val recentDailyBurn: List<DailyBurnPoint> = emptyList()
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class DashboardViewModel(
     private val userProfileRepository: UserProfileRepository,
     private val nutritionRepository: NutritionRepository,
@@ -84,6 +100,65 @@ class DashboardViewModel(
     private val upcomingSlotsFlow = MutableStateFlow<List<WaterDoseSlot>>(emptyList())
     private val exactAlarmGrantedFlow = MutableStateFlow(waterAlarmScheduler.canScheduleExactAlarms())
 
+    private val activeWorkoutSetsFlow = workoutRepository.observeActiveSession().flatMapLatest { session ->
+        if (session == null) flowOf(emptyList()) else workoutRepository.observeSetsForSession(session.id)
+    }
+
+    private val activeTickFlow = workoutRepository.observeActiveSession().flatMapLatest { session ->
+        if (session == null) {
+            flowOf(0L)
+        } else {
+            flow {
+                while (true) {
+                    emit(System.currentTimeMillis())
+                    delay(15_000L)
+                }
+            }
+        }
+    }
+
+    private data class WorkoutActivitySnapshot(
+        val splitDays: List<SplitDayEntity>,
+        val activeSession: WorkoutSessionEntity?,
+        val activeSets: List<WorkoutSetEntity>,
+        val completedSessions: List<WorkoutSessionEntity>,
+        val historySets: List<WorkoutSetEntity>,
+        val weeklyVolume: List<MuscleWeeklyVolume>,
+        val tickMs: Long
+    )
+
+    private val workoutActivityFlow = combine(
+        workoutRepository.observeSplitDays(),
+        workoutRepository.observeActiveSession(),
+        activeWorkoutSetsFlow,
+        workoutRepository.observeCompletedSessions(),
+        workoutRepository.observeRecentHistorySets(),
+        workoutRepository.observeWeeklyVolume(),
+        activeTickFlow
+    ) { arr ->
+        @Suppress("UNCHECKED_CAST")
+        val splitDays = arr[0] as List<SplitDayEntity>
+        val activeSession = arr[1] as WorkoutSessionEntity?
+        @Suppress("UNCHECKED_CAST")
+        val activeSets = arr[2] as List<WorkoutSetEntity>
+        @Suppress("UNCHECKED_CAST")
+        val completedSessions = arr[3] as List<WorkoutSessionEntity>
+        @Suppress("UNCHECKED_CAST")
+        val historySets = arr[4] as List<WorkoutSetEntity>
+        @Suppress("UNCHECKED_CAST")
+        val weeklyVolume = arr[5] as List<MuscleWeeklyVolume>
+        val tickMs = arr[6] as Long
+        WorkoutActivitySnapshot(
+            splitDays = splitDays,
+            activeSession = activeSession,
+            activeSets = activeSets,
+            completedSessions = completedSessions,
+            historySets = historySets,
+            weeklyVolume = weeklyVolume,
+            tickMs = tickMs
+        )
+    }
+
     val uiState: StateFlow<TodayUiState> = combine(
         userProfileRepository.observeProfile(),
         nutritionRepository.observeTodayLogs(),
@@ -91,13 +166,11 @@ class DashboardViewModel(
         waterRepository.observeTodaySchedule(),
         waterRepository.observeTodayLogs(),
         stepRepository.observeTodaySteps(),
-        workoutRepository.observeSplitDays(),
-        workoutRepository.observeActiveSession(),
-        workoutRepository.observeWeeklyVolume(),
         stepRepository.observeRecentSteps(),
         progressAndCycleRepository.observeCycleLogs(),
         upcomingSlotsFlow,
-        exactAlarmGrantedFlow
+        exactAlarmGrantedFlow,
+        workoutActivityFlow
     ) { values ->
         val profile = values[0] as UserProfileEntity
         @Suppress("UNCHECKED_CAST")
@@ -108,17 +181,13 @@ class DashboardViewModel(
         val waterLogs = values[4] as List<WaterLogEntity>
         val stepRecord = values[5] as StepRecordEntity?
         @Suppress("UNCHECKED_CAST")
-        val splitDays = values[6] as List<SplitDayEntity>
-        val activeSession = values[7]
+        val recentSteps = values[6] as List<StepRecordEntity>
         @Suppress("UNCHECKED_CAST")
-        val weeklyVolume = values[8] as List<MuscleWeeklyVolume>
+        val cycleLogs = values[7] as List<CycleLogEntity>
         @Suppress("UNCHECKED_CAST")
-        val recentSteps = values[9] as List<StepRecordEntity>
-        @Suppress("UNCHECKED_CAST")
-        val cycleLogs = values[10] as List<CycleLogEntity>
-        @Suppress("UNCHECKED_CAST")
-        val slots = values[11] as List<WaterDoseSlot>
-        val canExact = values[12] as Boolean
+        val slots = values[8] as List<WaterDoseSlot>
+        val canExact = values[9] as Boolean
+        val workoutSnap = values[10] as WorkoutActivitySnapshot
 
         val sex = runCatching { Sex.valueOf(profile.sex) }.getOrDefault(Sex.MALE)
         val activity = runCatching { ActivityLevel.valueOf(profile.activityLevel) }
@@ -154,10 +223,43 @@ class DashboardViewModel(
             null
         }
 
+        val consumedKcal = foodLogs.sumOf { it.kcal }
+        val stepsToday = stepRecord?.stepsToday ?: 0L
+        val todayEpochDay = LocalDate.now().toEpochDay()
+        val nowMs = if (workoutSnap.tickMs > 0L) workoutSnap.tickMs else System.currentTimeMillis()
+        val setsBySession = workoutSnap.historySets.groupBy { it.sessionId }
+
+        val dailyBurn = CalorieBurnCalculator.summarizeDailyEnergyBalance(
+            epochDay = todayEpochDay,
+            consumedKcal = consumedKcal,
+            stepsToday = stepsToday,
+            weightKg = profile.weightKg,
+            heightCm = profile.heightCm,
+            sex = sex,
+            completedSessions = workoutSnap.completedSessions,
+            historySetsBySession = setsBySession,
+            activeSession = workoutSnap.activeSession,
+            activeSets = workoutSnap.activeSets,
+            nowEpochMs = nowMs
+        )
+        val dailyBurnSeries = CalorieBurnCalculator.buildRecentDailyBurnSeries(
+            todayEpochDay = todayEpochDay,
+            days = 7,
+            recentSteps = recentSteps,
+            weightKg = profile.weightKg,
+            heightCm = profile.heightCm,
+            sex = sex,
+            completedSessions = workoutSnap.completedSessions,
+            historySetsBySession = setsBySession,
+            activeSession = workoutSnap.activeSession,
+            activeSets = workoutSnap.activeSets,
+            nowEpochMs = nowMs
+        )
+
         TodayUiState(
             profile = profile,
             macroTargets = macros,
-            consumedKcal = foodLogs.sumOf { it.kcal },
+            consumedKcal = consumedKcal,
             consumedProteinG = foodLogs.sumOf { it.proteinG },
             consumedCarbsG = foodLogs.sumOf { it.carbsG },
             consumedFatG = foodLogs.sumOf { it.fatG },
@@ -166,16 +268,21 @@ class DashboardViewModel(
             waterSchedule = waterState,
             upcomingWaterSlots = slots,
             waterLogs = waterLogs,
-            stepsToday = stepRecord?.stepsToday ?: 0L,
+            stepsToday = stepsToday,
             stepGoal = profile.stepGoal,
             isStepSensorAvailable = stepSensorManager.isSensorAvailable(),
             canScheduleExactAlarms = canExact,
-            splitDays = splitDays,
-            hasActiveWorkout = activeSession != null,
+            splitDays = workoutSnap.splitDays,
+            hasActiveWorkout = workoutSnap.activeSession != null,
             prescription = TrainingTuningCalculator.prescriptionFor(tGoal),
-            weeklyVolume = weeklyVolume,
+            weeklyVolume = workoutSnap.weeklyVolume,
             recentSteps = recentSteps,
-            cycleSummary = cycleSummary
+            cycleSummary = cycleSummary,
+            stepBurnKcal = dailyBurn.stepBurnKcal,
+            workoutBurnKcal = dailyBurn.workoutBurnKcal,
+            totalBurnKcal = dailyBurn.totalActiveBurnKcal,
+            netKcal = dailyBurn.netKcal,
+            recentDailyBurn = dailyBurnSeries
         )
     }.stateIn(
         scope = viewModelScope,

@@ -83,7 +83,8 @@ data class OptimizedItemAdjustment(
     val optimizedFatG: Double,
     val isLocked: Boolean,
     val servingSizeG: Double,
-    val servingLabel: String
+    val servingLabel: String,
+    val reason: String = ""
 ) {
     val isChanged: Boolean get() = abs(optimizedGrams - originalGrams) >= 1.0
     val kcalDelta: Int get() = optimizedKcal - originalKcal
@@ -121,7 +122,9 @@ data class DietOptimizationPlan(
     val adjustments: List<OptimizedItemAdjustment>,
     val smartSwaps: List<SmartSwapSuggestion>,
     val inferredMode: ResolvedDietaryMode,
-    val effectiveMode: ResolvedDietaryMode
+    val effectiveMode: ResolvedDietaryMode,
+    val summaryNote: String = "",
+    val isAiGenerated: Boolean = false
 ) {
     fun totalsWithAcceptedSwaps(acceptedSwapIds: Set<String>): MacroSummary {
         val accepted = smartSwaps.filter { it.id in acceptedSwapIds }

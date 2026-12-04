@@ -256,7 +256,9 @@ fun InteractiveBarChart(
     entries: List<BarEntry>,
     goalValue: Float,
     emptyMessage: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    goalLabel: String? = null,
+    highlightColor: Color = KinetixTokens.Colors.Accent
 ) {
     if (entries.isEmpty()) {
         EmptyState(
@@ -294,11 +296,14 @@ fun InteractiveBarChart(
                 style = MaterialTheme.typography.titleMedium,
                 color = KinetixTokens.Colors.TextPrimary
             )
-            Text(
-                text = "GOAL ${goalValue.toInt()}",
-                style = MaterialTheme.typography.labelMedium,
-                color = KinetixTokens.Colors.TextSecondary
-            )
+            val rightLabel = goalLabel ?: if (goalValue > 0f) "GOAL ${goalValue.toInt()}" else ""
+            if (rightLabel.isNotBlank()) {
+                Text(
+                    text = rightLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = KinetixTokens.Colors.TextSecondary
+                )
+            }
         }
         Spacer(Modifier.height(10.dp))
         Canvas(
@@ -313,15 +318,17 @@ fun InteractiveBarChart(
                     }
                 }
         ) {
-            val goalRatio = (goalValue / maxValue).coerceIn(0f, 1f)
-            val goalY = size.height * (1f - goalRatio)
-            drawLine(
-                color = KinetixTokens.Colors.TextSecondary.copy(alpha = 0.5f),
-                start = Offset(0f, goalY),
-                end = Offset(size.width, goalY),
-                strokeWidth = 1.dp.toPx(),
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
-            )
+            if (goalValue > 0f) {
+                val goalRatio = (goalValue / maxValue).coerceIn(0f, 1f)
+                val goalY = size.height * (1f - goalRatio)
+                drawLine(
+                    color = KinetixTokens.Colors.TextSecondary.copy(alpha = 0.5f),
+                    start = Offset(0f, goalY),
+                    end = Offset(size.width, goalY),
+                    strokeWidth = 1.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+                )
+            }
 
             val slotWidth = size.width / entries.size.coerceAtLeast(1)
             val barWidth = (slotWidth * 0.56f).coerceAtMost(26.dp.toPx())
@@ -329,9 +336,9 @@ fun InteractiveBarChart(
                 val ratio = (item.value / maxValue).coerceIn(0.06f, 1f) * animHeightScale
                 val barHeight = size.height * ratio
                 val x = idx * slotWidth + (slotWidth - barWidth) / 2f
-                val isGoalMet = item.value >= goalValue
+                val isGoalMet = if (goalValue > 0f) item.value >= goalValue else item.value > 0f
                 val isSelected = idx == safeIndex
-                val baseColor = if (isGoalMet) KinetixTokens.Colors.Accent else KinetixTokens.Colors.TextPrimary
+                val baseColor = if (isGoalMet) highlightColor else KinetixTokens.Colors.TextPrimary
                 val barColor = if (isSelected) baseColor else baseColor.copy(alpha = 0.45f)
                 drawRoundRect(
                     color = barColor,

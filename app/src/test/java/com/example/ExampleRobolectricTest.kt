@@ -933,4 +933,556 @@ class ExampleRobolectricTest {
         val updatedToday = repo.observeTodayLogs(day).first()
         assertEquals(logsToApply.size, updatedToday.size)
     }
+
+    @Test
+    fun `calorie burn calculator estimates step and workout burns, net calories, and 7-day trend accurately`() {
+        // 1. Step burn: 0 steps -> 0 kcal, scales with steps, bodyweight, and height
+        assertEquals(0, com.example.domain.calculator.CalorieBurnCalculator.calculateStepBurnKcal(0L, 76.0, 178.0, Sex.MALE))
+        val burn5k = com.example.domain.calculator.CalorieBurnCalculator.calculateStepBurnKcal(5_000L, 76.0, 178.0, Sex.MALE)
+        val burn10k = com.example.domain.calculator.CalorieBurnCalculator.calculateStepBurnKcal(10_000L, 76.0, 178.0, Sex.MALE)
+        val burn10kHeavy = com.example.domain.calculator.CalorieBurnCalculator.calculateStepBurnKcal(10_000L, 95.0, 178.0, Sex.MALE)
+        val burn10kTall = com.example.domain.calculator.CalorieBurnCalculator.calculateStepBurnKcal(10_000L, 76.0, 192.0, Sex.MALE)
+        assertTrue(burn5k in 120..220)
+        assertTrue(burn10k > burn5k * 1.8)
+        assertTrue(burn10kHeavy > burn10k)
+        assertTrue(burn10kTall > burn10k)
+
+        // 2. Workout burn: 0 at start, rises with duration, sets, compound intensity, and bodyweight
+        val startMs = 1_780_000_000_000L
+        val activeSession = com.example.data.local.entity.WorkoutSessionEntity(
+            id = 10L,
+            splitDayId = 1L,
+            splitDayName = "Legs",
+            startedAtEpochMs = startMs,
+            completedAtEpochMs = null,
+            isActive = 1,
+            trainingGoalSnapshot = "HYPERTROPHY"
+        )
+        val zeroBurn = com.example.domain.calculator.CalorieBurnCalculator.calculateWorkoutBurn(
+            session = activeSession,
+            sets = emptyList(),
+            weightKg = 76.0,
+            nowEpochMs = startMs
+        )
+        assertEquals(0, zeroBurn.totalKcal)
+        assertEquals(0, zeroBurn.durationMinutes)
+
+        val legSets = (1..12).map { idx ->
+            com.example.data.local.entity.WorkoutSetEntity(
+                id = idx.toLong(),
+                sessionId = 10L,
+                exerciseId = "barbell_squat",
+                exerciseName = "Barbell Squat",
+                muscleGroup = "Legs",
+                muscleHead = "Quads",
+                setNumber = idx,
+                weightKg = 100.0,
+                reps = 8,
+                isHardSet = idx > 2,
+                isWarmup = idx <= 2,
+                completedAtEpochMs = startMs + idx * 180_000L,
+                setType = if (idx <= 2) "WARMUP" else "WORKING",
+                targetRpe = if (idx <= 2) null else 8.5
+            )
+        }
+        val armSets = (1..6).map { idx ->
+            com.example.data.local.entity.WorkoutSetEntity(
+                id = (100 + idx).toLong(),
+                sessionId = 11L,
+                exerciseId = "bicep_curl",
+                exerciseName = "Bicep Curl",
+                muscleGroup = "Arms",
+                muscleHead = "Biceps",
+                setNumber = idx,
+                weightKg = 14.0,
+                reps = 12,
+                isHardSet = true,
+                isWarmup = false,
+                completedAtEpochMs = startMs + idx * 120_000L,
+                setType = "WORKING",
+                targetRpe = 7.0
+            )
+        }
+        val leg45MinBurn = com.example.domain.calculator.CalorieBurnCalculator.calculateWorkoutBurn(
+            session = activeSession,
+            sets = legSets,
+            weightKg = 76.0,
+            nowEpochMs = startMs + 45 * 60_000L
+        )
+        val arm45MinBurn = com.example.domain.calculator.CalorieBurnCalculator.calculateWorkoutBurn(
+            session = activeSession.copy(id = 11L, splitDayName = "Arms"),
+            sets = armSets,
+            weightKg = 76.0,
+            nowEpochMs = startMs + 45 * 60_000L
+        )
+        val legHeavyBurn = com.example.domain.calculator.CalorieBurnCalculator.calculateWorkoutBurn(
+            session = activeSession,
+            sets = legSets,
+            weightKg = 92.0,
+            nowEpochMs = startMs + 45 * 60_000L
+        )
+        assertEquals(45, leg45MinBurn.durationMinutes)
+        assertEquals(10, leg45MinBurn.hardSetsCount)
+        assertTrue(leg45MinBurn.totalKcal > arm45MinBurn.totalKcal)
+        assertTrue(legHeavyBurn.totalKcal > leg45MinBurn.totalKcal)
+
+        // 3. Daily balance: combines workout + step burn, leaves MacroCalculator food target untouched
+        val zone = java.time.ZoneId.systemDefault()
+        val today = java.time.LocalDate.of(2026, 6, 15).toEpochDay()
+        val noonTodayMs = java.time.LocalDate.of(2026, 6, 15).atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+        val completedSession = com.example.data.local.entity.WorkoutSessionEntity(
+            id = 20L,
+            splitDayId = 2L,
+            splitDayName = "Push",
+            startedAtEpochMs = noonTodayMs - 50 * 60_000L,
+            completedAtEpochMs = noonTodayMs,
+            isActive = 0,
+            trainingGoalSnapshot = "HYPERTROPHY"
+        )
+        val completedSets = armSets.map { it.copy(sessionId = 20L, muscleGroup = "Chest", weightKg = 80.0) }
+        val completedBurn = com.example.domain.calculator.CalorieBurnCalculator.calculateWorkoutBurn(
+            session = completedSession,
+            sets = completedSets,
+            weightKg = 76.0,
+            nowEpochMs = noonTodayMs
+        )
+
+        val foodTargetBefore = MacroCalculator.calculate(27, Sex.MALE, 178.0, 76.0, ActivityLevel.MODERATE, NutritionGoal.MAINTAIN)
+        val balance = com.example.domain.calculator.CalorieBurnCalculator.summarizeDailyEnergyBalance(
+            epochDay = today,
+            consumedKcal = 2100,
+            stepsToday = 8_500L,
+            weightKg = 76.0,
+            heightCm = 178.0,
+            sex = Sex.MALE,
+            completedSessions = listOf(completedSession),
+            historySetsBySession = mapOf(20L to completedSets),
+            activeSession = null,
+            activeSets = emptyList(),
+            nowEpochMs = noonTodayMs,
+            zoneId = zone
+        )
+        val expectedStepBurn = com.example.domain.calculator.CalorieBurnCalculator.calculateStepBurnKcal(8_500L, 76.0, 178.0, Sex.MALE)
+        assertEquals(completedBurn.totalKcal, balance.workoutBurnKcal)
+        assertEquals(expectedStepBurn, balance.stepBurnKcal)
+        assertEquals(completedBurn.totalKcal + expectedStepBurn, balance.totalActiveBurnKcal)
+        assertEquals(2100 - balance.totalActiveBurnKcal, balance.netKcal)
+        // Food target calculation remains independent of burn
+        val foodTargetAfter = MacroCalculator.calculate(27, Sex.MALE, 178.0, 76.0, ActivityLevel.MODERATE, NutritionGoal.MAINTAIN)
+        assertEquals(foodTargetBefore.targetKcal, foodTargetAfter.targetKcal)
+
+        // 4. 7-day trend series contains 7 entries with today's burn matching daily balance
+        val series = com.example.domain.calculator.CalorieBurnCalculator.buildRecentDailyBurnSeries(
+            todayEpochDay = today,
+            days = 7,
+            recentSteps = listOf(
+                com.example.data.local.entity.StepRecordEntity(
+                    dateEpochDay = today,
+                    stepsToday = 8_500L,
+                    lastHardwareCounter = 8_500L,
+                    hardwareOffset = 0L,
+                    updatedAtEpochMs = noonTodayMs
+                ),
+                com.example.data.local.entity.StepRecordEntity(
+                    dateEpochDay = today - 1L,
+                    stepsToday = 6_000L,
+                    lastHardwareCounter = 6_000L,
+                    hardwareOffset = 0L,
+                    updatedAtEpochMs = noonTodayMs - 86_400_000L
+                )
+            ),
+            weightKg = 76.0,
+            heightCm = 178.0,
+            sex = Sex.MALE,
+            completedSessions = listOf(completedSession),
+            historySetsBySession = mapOf(20L to completedSets),
+            activeSession = null,
+            activeSets = emptyList(),
+            nowEpochMs = noonTodayMs,
+            zoneId = zone
+        )
+        assertEquals(7, series.size)
+        assertEquals(balance.totalActiveBurnKcal, series.last().totalBurnKcal)
+        assertTrue(series[5].stepBurnKcal > 0)
+    }
+
+    @Test
+    fun `meal calculator engine sums ingredients, parses AI JSON, repeats yesterday meals, and imports day with add or replace`() = runTest {
+        val repo = NutritionRepository(
+            nutritionDao = db.nutritionDao(),
+            userProfileDao = db.userProfileDao(),
+            offClient = OpenFoodFactsClient()
+        )
+        repo.ensureDefaultIndianFoodsSeeded()
+
+        val roti = repo.observeCachedFoods("Whole Wheat Roti").first().first()
+        val dal = repo.observeCachedFoods("Toor Dal").first().first()
+        val eggs = repo.observeCachedFoods("Boiled Whole Eggs").first().first()
+
+        // 1. MealCalculatorEngine multi-ingredient builder & step math
+        val ingRoti = com.example.domain.calculator.MealCalculatorEngine.fromFoodCache(roti, servings = 2.0, id = "r1")
+        val ingDal = com.example.domain.calculator.MealCalculatorEngine.fromFoodCache(dal, servings = 1.0, id = "d1")
+        assertEquals(80.0, ingRoti.grams, 0.01)
+        val steppedRotiG = com.example.domain.calculator.MealCalculatorEngine.stepGrams(ingRoti, deltaSteps = 1)
+        assertEquals(100.0, steppedRotiG, 0.01)
+
+        val builderSummary = com.example.domain.calculator.MealCalculatorEngine.summarize(listOf(ingRoti, ingDal))
+        assertEquals(ingRoti.kcal + ingDal.kcal, builderSummary.totalKcal)
+        assertEquals(ingRoti.proteinG + ingDal.proteinG, builderSummary.proteinG, 0.01)
+        assertEquals(
+            385,
+            com.example.domain.calculator.MealCalculatorEngine.computeKcalFromMacros(30.0, 40.0, 11.67)
+        )
+
+        // 2. AI JSON estimator parser + calorie fallback when kcal is omitted
+        val parsedAi = com.example.ai.FirebaseAiMealEstimatorClient.parseMealEstimateJson(
+            """
+            {
+              "mealName": "Roti Dal Egg Plate",
+              "totalKcal": 0,
+              "proteinG": 30.0,
+              "carbsG": 45.0,
+              "fatG": 15.0,
+              "notes": "Standard home serving",
+              "ingredients": [
+                {
+                  "name": "Whole Wheat Roti",
+                  "grams": 80,
+                  "kcal": 208,
+                  "proteinG": 7.2,
+                  "carbsG": 40.0,
+                  "fatG": 2.4
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+        assertEquals("Roti Dal Egg Plate", parsedAi.mealName)
+        assertEquals(435, parsedAi.totalKcal) // 30*4 + 45*4 + 15*9 = 435
+        assertEquals(1, parsedAi.ingredients.size)
+        assertEquals("Whole Wheat Roti", parsedAi.ingredients.first().name)
+
+        // 3. Multi-day tracking & repeat yesterday into today without losing yesterday's history
+        val today = java.time.LocalDate.now().toEpochDay()
+        val yesterday = today - 1L
+        val twoDaysAgo = today - 2L
+
+        repo.logFood(roti, grams = 80.0, mealSlot = MealSlot.LUNCH, epochDay = yesterday)
+        repo.logFood(dal, grams = 150.0, mealSlot = MealSlot.LUNCH, epochDay = yesterday)
+        repo.logFood(eggs, grams = 150.0, mealSlot = MealSlot.BREAKFAST, epochDay = twoDaysAgo)
+
+        val recentDays = repo.observeRecentLoggedDays(days = 7, todayEpochDay = today).first()
+        assertEquals(2, recentDays.size)
+        assertEquals(yesterday, recentDays[0].epochDay)
+        assertEquals(2, recentDays[0].itemCount)
+        assertEquals("Today", com.example.domain.calculator.MealCalculatorEngine.formatDayLabel(today, today))
+        assertEquals("Yesterday", com.example.domain.calculator.MealCalculatorEngine.formatDayLabel(yesterday, today))
+
+        val copiedCount = repo.repeatDayLogsToTargetDay(sourceEpochDay = yesterday, targetEpochDay = today)
+        assertEquals(2, copiedCount)
+        assertEquals(2, repo.observeTodayLogs(today).first().size)
+        // Yesterday logs remain intact
+        assertEquals(2, repo.observeTodayLogs(yesterday).first().size)
+
+        // Copy single item from twoDaysAgo to today
+        val twoDaysAgoLog = repo.observeTodayLogs(twoDaysAgo).first().first()
+        repo.copySingleLogToDay(twoDaysAgoLog, targetEpochDay = today)
+        assertEquals(3, repo.observeTodayLogs(today).first().size)
+
+        // 4. Optimizer import by day: Replace vs Add (merges unlocked items, keeps locked items untouched)
+        repo.importEverydayDietFromDay(twoDaysAgo, append = false)
+        val afterReplace = repo.observeEverydayDietItems().first()
+        assertEquals(1, afterReplace.size)
+        repo.toggleEverydayDietItemLock(afterReplace.first().id)
+
+        val addedCount = repo.importEverydayDietFromDay(yesterday, append = true)
+        assertEquals(2, addedCount)
+        val afterAppend = repo.observeEverydayDietItems().first()
+        assertEquals(3, afterAppend.size)
+        // Adding yesterday again sums unlocked Roti & Dal instead of duplicating, while keeping locked Eggs intact
+        val rotiBeforeMerge = afterAppend.first { it.foodKey == roti.barcodeOrKey }
+        repo.importEverydayDietFromDay(yesterday, append = true)
+        val afterSecondMerge = repo.observeEverydayDietItems().first()
+        assertEquals(3, afterSecondMerge.size)
+        val rotiAfterMerge = afterSecondMerge.first { it.foodKey == roti.barcodeOrKey }
+        assertEquals(rotiBeforeMerge.grams + 80.0, rotiAfterMerge.grams, 0.01)
+
+        // 5. Add calculated multi-ingredient meal directly to Everyday Diet
+        val calcAdded = repo.addCalculatedMealToEverydayDiet(
+            name = "Evening Combo",
+            totalKcal = builderSummary.totalKcal.toDouble(),
+            totalProteinG = builderSummary.proteinG,
+            totalCarbsG = builderSummary.carbsG,
+            totalFatG = builderSummary.fatG,
+            mealSlot = MealSlot.DINNER,
+            ingredients = listOf(ingRoti, ingDal)
+        )
+        assertEquals(2, calcAdded)
+        assertEquals(5, repo.observeEverydayDietItems().first().size)
+    }
+
+    @Test
+    fun `ai meal planner and workout coach parse JSON cleanly and persist to nutrition and workout repositories`() = runTest {
+        // 1. Meal Plan JSON parsing + slot & calorie normalization
+        val mealPlan = com.example.ai.FirebaseAiMealPlannerClient.parseMealPlanJson(
+            """
+            {
+              "planTitle": "High-Protein Veg Day",
+              "rationale": "Matched to Moderate activity and Lean Cut target.",
+              "totalKcal": 0,
+              "totalProteinG": 0,
+              "totalCarbsG": 0,
+              "totalFatG": 0,
+              "meals": [
+                {
+                  "name": "Paneer Besan Chilla",
+                  "mealSlot": "BREAKFAST",
+                  "servingSummary": "2 chillas + 100g low-fat paneer",
+                  "kcal": 0,
+                  "proteinG": 34.0,
+                  "carbsG": 32.0,
+                  "fatG": 14.0,
+                  "ingredientsNote": "Besan, low-fat paneer, herbs"
+                },
+                {
+                  "name": "Rajma Chawal & Curd",
+                  "mealSlot": "LUNCH",
+                  "servingSummary": "1 bowl rajma + 150g rice + 150g curd",
+                  "kcal": 620,
+                  "proteinG": 24.0,
+                  "carbsG": 96.0,
+                  "fatG": 12.0
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+        assertEquals("High-Protein Veg Day", mealPlan.planTitle)
+        assertEquals(2, mealPlan.meals.size)
+        assertEquals(MealSlot.BREAKFAST, mealPlan.meals[0].mealSlot)
+        assertEquals(390, mealPlan.meals[0].kcal) // 34*4 + 32*4 + 14*9 = 390
+        assertEquals(1010, mealPlan.totalKcal)
+
+        // 2. NutritionRepository AI meal actions (single diet add, full plan log to day, replace everyday diet)
+        val nutritionRepo = NutritionRepository(
+            nutritionDao = db.nutritionDao(),
+            userProfileDao = db.userProfileDao(),
+            offClient = OpenFoodFactsClient()
+        )
+        nutritionRepo.addSuggestedMealToEverydayDiet(mealPlan.meals.first())
+        assertEquals(1, nutritionRepo.observeEverydayDietItems().first().size)
+
+        val replacedCount = nutritionRepo.setTailoredMealPlanAsEverydayDiet(mealPlan.meals, replaceExisting = true)
+        assertEquals(2, replacedCount)
+        assertEquals(2, nutritionRepo.observeEverydayDietItems().first().size)
+
+        val today = java.time.LocalDate.now().toEpochDay()
+        val loggedCount = nutritionRepo.logTailoredMealPlanToDay(mealPlan.meals, epochDay = today)
+        assertEquals(2, loggedCount)
+        assertEquals(2, nutritionRepo.observeTodayLogs(today).first().size)
+
+        // 3. Workout Coach JSON parsing + clamping
+        val workoutSuggestion = com.example.ai.FirebaseAiWorkoutCoachClient.parseWorkoutSuggestionJson(
+            """
+            {
+              "workoutTitle": "Upper Hypertrophy Balance",
+              "activityAdaptationNote": "Balanced 4 movements calibrated for Moderate activity level.",
+              "estimatedDurationMinutes": 50,
+              "intensityGuidance": "RPE 8 · leave 2 reps in reserve",
+              "focusTag": "Upper Body · Hypertrophy",
+              "exercises": [
+                {
+                  "name": "Barbell Bench Press",
+                  "muscleGroup": "Chest",
+                  "sets": 4,
+                  "repMin": 6,
+                  "repMax": 10,
+                  "restSeconds": 120,
+                  "notes": "2s controlled eccentric"
+                },
+                {
+                  "name": "Kettlebell Gorilla Row",
+                  "muscleGroup": "Back",
+                  "sets": 3,
+                  "repMin": 10,
+                  "repMax": 12,
+                  "restSeconds": 90,
+                  "notes": "Brace torso and alternate pulls"
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+        assertEquals("Upper Hypertrophy Balance", workoutSuggestion.workoutTitle)
+        assertEquals(2, workoutSuggestion.exercises.size)
+
+        // 4. WorkoutRepository exercise resolution, split saving, and custom AI session launch
+        val workoutRepo = WorkoutRepository(
+            exerciseDao = db.exerciseDao(),
+            splitDao = db.splitDao(),
+            workoutDao = db.workoutDao()
+        )
+        val resolvedPairs = workoutSuggestion.exercises.map { spec ->
+            workoutRepo.resolveOrCreateExercise(spec) to spec
+        }
+        assertFalse(resolvedPairs[0].first.isCustom == 1) // Matches pre-populated Barbell Bench Press
+        assertTrue(resolvedPairs[1].first.isCustom == 1)  // Creates custom exercise for Kettlebell Gorilla Row
+
+        val savedDayId = workoutRepo.saveAiWorkoutAsSplitDay(workoutSuggestion, resolvedPairs)
+        val savedDay = db.splitDao().getDayById(savedDayId)
+        assertNotNull(savedDay)
+        assertEquals("Upper Hypertrophy Balance", savedDay!!.name)
+        val savedExercises = db.splitDao().getExercisesForDay(savedDayId)
+        assertEquals(2, savedExercises.size)
+        assertEquals(4, db.splitDao().getSetsForSplitExercise(savedExercises[0].id).size)
+
+        val sessionId = workoutRepo.startCustomSession(workoutSuggestion.workoutTitle, TrainingGoal.HYPERTROPHY)
+        assertTrue(sessionId > 0L)
+        val activeSession = workoutRepo.observeActiveSession().first()
+        assertNotNull(activeSession)
+        assertEquals(-1L, activeSession!!.splitDayId)
+    }
+
+    @Test
+    fun `ai diet optimizer parses portion adjustments, enforces locked items, and builds accurate smart swaps`() {
+        val rotiItem = com.example.data.local.entity.EverydayDietItemEntity(
+            id = 101L,
+            foodKey = "indian_default_roti",
+            foodName = "Whole Wheat Roti (Chapati)",
+            mealSlot = MealSlot.LUNCH.name,
+            grams = 120.0, // 3 rotis
+            kcal = 312,
+            proteinG = 10.8,
+            carbsG = 60.0,
+            fatG = 3.6,
+            servingSizeG = 40.0,
+            servingLabel = "40g roti",
+            isLocked = false
+        )
+        val chaiItem = com.example.data.local.entity.EverydayDietItemEntity(
+            id = 102L,
+            foodKey = "morning_chai",
+            foodName = "Masala Chai",
+            mealSlot = MealSlot.BREAKFAST.name,
+            grams = 200.0,
+            kcal = 110,
+            proteinG = 3.5,
+            carbsG = 14.0,
+            fatG = 4.0,
+            servingSizeG = 200.0,
+            servingLabel = "1 cup",
+            isLocked = true
+        )
+        val paneerItem = com.example.data.local.entity.EverydayDietItemEntity(
+            id = 103L,
+            foodKey = "indian_default_paneer",
+            foodName = "Paneer Bhurji",
+            mealSlot = MealSlot.DINNER.name,
+            grams = 150.0,
+            kcal = 405,
+            proteinG = 27.0,
+            carbsG = 6.0,
+            fatG = 30.0,
+            servingSizeG = 100.0,
+            servingLabel = "100g",
+            isLocked = false
+        )
+
+        val input = com.example.ai.DietOptimizeAiInput(
+            age = 27,
+            sex = Sex.MALE,
+            heightCm = 178.0,
+            weightKg = 76.0,
+            activityLevel = ActivityLevel.MODERATE,
+            nutritionGoal = NutritionGoal.CUT,
+            targets = MacroCalculator.calculate(
+                27, Sex.MALE, 178.0, 76.0, ActivityLevel.MODERATE, NutritionGoal.CUT
+            ),
+            dietaryMode = com.example.domain.calculator.ResolvedDietaryMode.VEG,
+            items = listOf(rotiItem, chaiItem, paneerItem),
+            focusPrompt = "Keep my morning chai"
+        )
+
+        val jsonResponse = """
+            {
+              "coachSummary": "Reduced roti portion by 1 piece and recommended a lean paneer swap while keeping your locked Masala Chai unchanged.",
+              "portionAdjustments": [
+                {
+                  "itemId": 101,
+                  "optimizedGrams": 80.0,
+                  "reason": "Trimmed from 3 to 2 rotis (-104 kcal)"
+                },
+                {
+                  "itemId": 102,
+                  "optimizedGrams": 100.0,
+                  "reason": "Should be ignored because locked"
+                },
+                {
+                  "itemId": 103,
+                  "optimizedGrams": 150.0,
+                  "reason": "Kept protein anchor steady"
+                }
+              ],
+              "smartSwaps": [
+                {
+                  "title": "Swap Paneer Bhurji -> Low-Fat Paneer",
+                  "rationale": "Cuts excess saturated fat and saves calories while adding lean protein",
+                  "replacesItemId": 103,
+                  "addedFoodName": "Low-Fat Paneer",
+                  "addedServingLabel": "150g",
+                  "addedGrams": 150.0,
+                  "addedMealSlot": "DINNER",
+                  "addedKcal": 262,
+                  "addedProteinG": 33.0,
+                  "addedCarbsG": 5.0,
+                  "addedFatG": 12.0
+                },
+                {
+                  "title": "Illegal locked replacement",
+                  "rationale": "Should be filtered out because item 102 is locked",
+                  "replacesItemId": 102,
+                  "addedFoodName": "Black Coffee",
+                  "addedServingLabel": "1 cup",
+                  "addedGrams": 200.0,
+                  "addedMealSlot": "BREAKFAST",
+                  "addedKcal": 5,
+                  "addedProteinG": 0.3,
+                  "addedCarbsG": 0.5,
+                  "addedFatG": 0.0
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val plan = com.example.ai.FirebaseAiDietOptimizerClient.parseOptimizationJson(input, jsonResponse)
+        assertTrue(plan.isAiGenerated)
+        assertTrue(plan.summaryNote.contains("Masala Chai"))
+        assertEquals(3, plan.adjustments.size)
+
+        val adjRoti = plan.adjustments.first { it.itemId == 101L }
+        assertEquals(80.0, adjRoti.optimizedGrams, 0.01)
+        assertEquals(208, adjRoti.optimizedKcal)
+        assertEquals("Trimmed from 3 to 2 rotis (-104 kcal)", adjRoti.reason)
+
+        // Locked item MUST ignore AI's 100g suggestion and retain 200g / 110 kcal
+        val adjChai = plan.adjustments.first { it.itemId == 102L }
+        assertEquals(200.0, adjChai.optimizedGrams, 0.01)
+        assertEquals(110, adjChai.optimizedKcal)
+        assertFalse(adjChai.isChanged)
+
+        // Locked item swap is filtered out; valid swap computes exact macro delta
+        assertEquals(1, plan.smartSwaps.size)
+        val swap = plan.smartSwaps.first()
+        assertEquals(103L, swap.replacesItemId)
+        assertEquals(262 - 405, swap.kcalDelta)
+        assertEquals(6.0, swap.proteinDeltaG, 0.01)
+
+        val acceptedTotals = plan.totalsWithAcceptedSwaps(setOf(swap.id))
+        assertEquals(208 + 110 + 262, acceptedTotals.kcal)
+
+        val logsToApply = plan.buildLogsToApply(setOf(swap.id), epochDay = 20000L)
+        assertEquals(3, logsToApply.size)
+        assertTrue(logsToApply.any { it.foodName == "Low-Fat Paneer" })
+        assertFalse(logsToApply.any { it.foodName == "Paneer Bhurji" })
+    }
 }

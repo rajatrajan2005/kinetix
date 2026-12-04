@@ -29,10 +29,12 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Restaurant
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -60,12 +62,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ai.SuggestedPlanMeal
+import com.example.ai.TailoredMealPlan
 import com.example.data.local.entity.EverydayDietItemEntity
 import com.example.data.local.entity.FoodItemCacheEntity
+import com.example.domain.calculator.DayNutritionSummary
 import com.example.domain.calculator.DietOptimizationPlan
 import com.example.domain.calculator.DietOptimizerEngine
 import com.example.domain.calculator.DietaryPreferenceOverride
 import com.example.domain.calculator.MacroSummary
+import com.example.domain.calculator.MealCalculatorEngine
 import com.example.domain.calculator.OptimizedItemAdjustment
 import com.example.domain.calculator.SmartSwapSuggestion
 import com.example.domain.model.MacroTargets
@@ -80,6 +86,7 @@ import com.example.ui.theme.LocalHapticsEnabled
 import com.example.ui.theme.LocalRingColors
 import com.example.ui.theme.performKinetixHaptic
 import com.example.ui.viewmodel.DietOptimizerUiState
+import com.example.ui.viewmodel.MealPlanAiUiState
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -88,6 +95,8 @@ fun LazyListScope.dietOptimizerItems(
     targets: MacroTargets,
     todayLogsCount: Int,
     onImportTodayOrLatest: () -> Unit,
+    onQuickAddYesterday: () -> Unit,
+    onOpenImportDayPicker: () -> Unit,
     onOpenAddFoodPicker: () -> Unit,
     onOpenSearchTab: () -> Unit,
     onStepItem: (Long, Int) -> Unit,
@@ -97,7 +106,14 @@ fun LazyListScope.dietOptimizerItems(
     onRunOptimize: () -> Unit,
     onToggleSwap: (String) -> Unit,
     onRequestApplyToToday: () -> Unit,
-    onDismissStatus: () -> Unit
+    onDismissStatus: () -> Unit,
+    onOptimizeFocusChange: (String) -> Unit = {},
+    onMealPlanFocusChange: (String) -> Unit = {},
+    onGenerateMealPlan: () -> Unit = {},
+    onAddAiMealToToday: (SuggestedPlanMeal) -> Unit = {},
+    onAddAiMealToDiet: (SuggestedPlanMeal) -> Unit = {},
+    onAddFullAiPlanToToday: () -> Unit = {},
+    onUseFullAiPlanAsDiet: (Boolean) -> Unit = {}
 ) {
     if (!optimizerState.statusMessage.isNullOrBlank()) {
         item(key = "opt_status_banner") {
@@ -129,6 +145,18 @@ fun LazyListScope.dietOptimizerItems(
     }
 
     if (optimizerState.templateItems.isEmpty()) {
+        item(key = "opt_ai_meal_plan_card") {
+            AiTailoredMealPlanCard(
+                optimizerState = optimizerState,
+                targets = targets,
+                onFocusChange = onMealPlanFocusChange,
+                onGenerate = onGenerateMealPlan,
+                onAddMealToToday = onAddAiMealToToday,
+                onAddMealToDiet = onAddAiMealToDiet,
+                onAddAllToToday = onAddFullAiPlanToToday,
+                onUseAsEverydayDiet = { onUseFullAiPlanAsDiet(true) }
+            )
+        }
         item(key = "opt_empty_state") {
             val hasImportSource = todayLogsCount > 0 || optimizerState.latestImportableEpochDay != null
             Card {
@@ -136,7 +164,7 @@ fun LazyListScope.dietOptimizerItems(
                     EmptyState(
                         icon = Icons.Outlined.AutoAwesome,
                         message = if (hasImportSource) {
-                            "Import your logged meals to build your Everyday Diet and tune portions for your goal."
+                            "Import your logged meals (Today, Yesterday, or recent days) to build your Everyday Diet and tune portions for your goal."
                         } else {
                             "Log your everyday meals first—or pick staples below—to tune portions and hit your macro goal."
                         },
@@ -150,6 +178,33 @@ fun LazyListScope.dietOptimizerItems(
                             if (hasImportSource) onImportTodayOrLatest() else onOpenSearchTab()
                         }
                     )
+                    if (optimizerState.recentLoggedDays.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = onOpenImportDayPicker,
+                            shape = KinetixTokens.Radius.ControlShape,
+                            border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("optimizer_import_day_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Download,
+                                contentDescription = null,
+                                tint = KinetixTokens.Colors.Accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (optimizerState.yesterdaySummary != null) {
+                                    "Pick Yesterday or Recent Day"
+                                } else {
+                                    "Pick a Recent Logged Day"
+                                },
+                                color = KinetixTokens.Colors.TextPrimary
+                            )
+                        }
+                    }
                     OutlinedButton(
                         onClick = onOpenAddFoodPicker,
                         shape = KinetixTokens.Radius.ControlShape,
@@ -190,47 +245,70 @@ fun LazyListScope.dietOptimizerItems(
     }
 
     item(key = "opt_baseline_header") {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Everyday Diet Template",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = KinetixTokens.Colors.TextPrimary
-                )
-                Text(
-                    text = "${optimizerState.templateItems.size} staples saved · lock items you don't want changed",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = KinetixTokens.Colors.TextSecondary
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (todayLogsCount > 0 || optimizerState.latestImportableEpochDay != null) {
-                    TextButton(
-                        onClick = onImportTodayOrLatest,
-                        modifier = Modifier.testTag("optimizer_import_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Download,
-                            contentDescription = null,
-                            tint = KinetixTokens.Colors.Accent,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = if (todayLogsCount > 0) "Sync Today" else "Import",
-                            color = KinetixTokens.Colors.Accent
-                        )
-                    }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Everyday Diet Template",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = KinetixTokens.Colors.TextPrimary
+                    )
+                    Text(
+                        text = "${optimizerState.templateItems.size} staples saved · lock items you don't want changed",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = KinetixTokens.Colors.TextSecondary
+                    )
                 }
                 TextButton(
                     onClick = onOpenAddFoodPicker,
                     modifier = Modifier.testTag("optimizer_add_food_btn")
                 ) {
                     Text("+ Add", color = KinetixTokens.Colors.Accent)
+                }
+            }
+
+            if (optimizerState.recentLoggedDays.isNotEmpty() || todayLogsCount > 0) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val yest = optimizerState.yesterdaySummary
+                    if (yest != null) {
+                        FilterChip(
+                            selected = false,
+                            onClick = onQuickAddYesterday,
+                            label = { Text("+ Yesterday (${yest.itemCount} items)") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Add,
+                                    contentDescription = null,
+                                    tint = KinetixTokens.Colors.Accent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            modifier = Modifier.testTag("optimizer_add_yesterday_btn")
+                        )
+                    }
+                    if (optimizerState.recentLoggedDays.isNotEmpty()) {
+                        FilterChip(
+                            selected = false,
+                            onClick = onOpenImportDayPicker,
+                            label = { Text("Import from Day") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Download,
+                                    contentDescription = null,
+                                    tint = KinetixTokens.Colors.Accent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            modifier = Modifier.testTag("optimizer_import_day_btn")
+                        )
+                    }
                 }
             }
         }
@@ -246,10 +324,29 @@ fun LazyListScope.dietOptimizerItems(
         )
     }
 
+    item(key = "opt_focus_input") {
+        OutlinedTextField(
+            value = optimizerState.optimizeFocusText,
+            onValueChange = onOptimizeFocusChange,
+            label = { Text("AI optimization preference (optional)") },
+            placeholder = { Text("e.g. Keep morning chai, boost dinner protein") },
+            singleLine = true,
+            shape = KinetixTokens.Radius.ControlShape,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("optimizer_ai_focus_input")
+        )
+    }
+
     item(key = "opt_run_cta") {
         PrimaryButton(
-            text = if (optimizerState.optimizationPlan == null) "Optimize My Diet" else "Re-Optimize Portions",
+            text = when {
+                optimizerState.isOptimizing -> "AI Optimizing Your Diet..."
+                optimizerState.optimizationPlan == null -> "Optimize My Diet with AI"
+                else -> "Re-Optimize Diet with AI"
+            },
             onClick = onRunOptimize,
+            enabled = !optimizerState.isOptimizing,
             icon = Icons.Outlined.AutoAwesome,
             containerColor = KinetixTokens.Colors.Accent,
             contentColor = KinetixTokens.Colors.TextPrimary,
@@ -259,8 +356,90 @@ fun LazyListScope.dietOptimizerItems(
         )
     }
 
+    if (optimizerState.isOptimizing) {
+        item(key = "opt_ai_loading") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = KinetixTokens.Colors.Accent
+                )
+                Text(
+                    text = "AI is tuning portions & smart swaps for ${targets.targetKcal} kcal and ${targets.proteinG}g protein...",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = KinetixTokens.Colors.TextSecondary
+                )
+            }
+        }
+    }
+
+    if (!optimizerState.optimizeError.isNullOrBlank()) {
+        item(key = "opt_ai_error") {
+            Surface(
+                shape = KinetixTokens.Radius.NestedShape,
+                color = KinetixTokens.Colors.DestructiveSoft,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("optimizer_ai_error_banner")
+            ) {
+                Text(
+                    text = optimizerState.optimizeError,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = KinetixTokens.Colors.Destructive,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+    }
+
     val plan = optimizerState.optimizationPlan
     if (plan != null) {
+        if (plan.summaryNote.isNotBlank()) {
+            item(key = "opt_ai_coach_summary") {
+                Card(contentPadding = 14.dp) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = KinetixTokens.Colors.Accent
+                                )
+                                Text(
+                                    text = "AI Optimization Summary",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = KinetixTokens.Colors.TextPrimary
+                                )
+                            }
+                            StatChip(
+                                text = "AI Tuned",
+                                foregroundColor = KinetixTokens.Colors.Accent,
+                                backgroundColor = KinetixTokens.Colors.AccentSoft
+                            )
+                        }
+                        Text(
+                            text = plan.summaryNote,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = KinetixTokens.Colors.TextSecondary
+                        )
+                    }
+                }
+            }
+        }
+
         item(key = "opt_plan_adjustments_header") {
             Row(
                 modifier = Modifier
@@ -306,6 +485,295 @@ fun LazyListScope.dietOptimizerItems(
                     .fillMaxWidth()
                     .testTag("optimizer_apply_today_btn")
             )
+        }
+    }
+
+    item(key = "opt_ai_meal_plan_card") {
+        AiTailoredMealPlanCard(
+            optimizerState = optimizerState,
+            targets = targets,
+            onFocusChange = onMealPlanFocusChange,
+            onGenerate = onGenerateMealPlan,
+            onAddMealToToday = onAddAiMealToToday,
+            onAddMealToDiet = onAddAiMealToDiet,
+            onAddAllToToday = onAddFullAiPlanToToday,
+            onUseAsEverydayDiet = { onUseFullAiPlanAsDiet(true) }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AiTailoredMealPlanCard(
+    optimizerState: DietOptimizerUiState,
+    targets: MacroTargets,
+    onFocusChange: (String) -> Unit,
+    onGenerate: () -> Unit,
+    onAddMealToToday: (SuggestedPlanMeal) -> Unit,
+    onAddMealToDiet: (SuggestedPlanMeal) -> Unit,
+    onAddAllToToday: () -> Unit,
+    onUseAsEverydayDiet: () -> Unit
+) {
+    val ringColors = LocalRingColors.current
+    val isLoading = optimizerState.mealPlanState is MealPlanAiUiState.Loading
+    Card {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoAwesome,
+                        contentDescription = null,
+                        tint = KinetixTokens.Colors.Accent
+                    )
+                    Text(
+                        text = "AI Meal Plan",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = KinetixTokens.Colors.TextPrimary
+                    )
+                }
+                StatChip(
+                    text = "${optimizerState.activityLevelLabel} · ${optimizerState.nutritionGoalLabel}",
+                    foregroundColor = KinetixTokens.Colors.Accent,
+                    backgroundColor = KinetixTokens.Colors.AccentSoft
+                )
+            }
+
+            Text(
+                text = "Tailored to ~${targets.targetKcal} kcal (P ${targets.proteinG}g · C ${targets.carbsG}g · F ${targets.fatG}g) · ${optimizerState.effectiveMode.label}",
+                style = MaterialTheme.typography.bodySmall,
+                color = KinetixTokens.Colors.TextSecondary
+            )
+
+            OutlinedTextField(
+                value = optimizerState.mealPlanFocusText,
+                onValueChange = onFocusChange,
+                label = { Text("Preferences (optional)") },
+                placeholder = { Text("e.g. Quick high-protein Indian meals, no dairy") },
+                singleLine = true,
+                shape = KinetixTokens.Radius.ControlShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("ai_meal_plan_focus_input")
+            )
+
+            PrimaryButton(
+                text = when {
+                    isLoading -> "Building Your Meal Plan..."
+                    optimizerState.mealPlanState is MealPlanAiUiState.Success -> "Regenerate Tailored Plan"
+                    else -> "Generate Tailored Meal Plan"
+                },
+                onClick = onGenerate,
+                enabled = !isLoading,
+                icon = Icons.Outlined.AutoAwesome,
+                containerColor = KinetixTokens.Colors.Accent,
+                contentColor = KinetixTokens.Colors.TextPrimary,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("ai_generate_meal_plan_btn")
+            )
+
+            if (isLoading) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = KinetixTokens.Colors.Accent
+                    )
+                    Text(
+                        text = "Crafting personalized meals for your macro targets...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = KinetixTokens.Colors.TextSecondary
+                    )
+                }
+            }
+
+            when (val aiPlan = optimizerState.mealPlanState) {
+                is MealPlanAiUiState.Error -> {
+                    Surface(
+                        shape = KinetixTokens.Radius.NestedShape,
+                        color = KinetixTokens.Colors.DestructiveSoft,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = aiPlan.message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = KinetixTokens.Colors.Destructive,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+
+                is MealPlanAiUiState.Success -> {
+                    val plan: TailoredMealPlan = aiPlan.plan
+                    Surface(
+                        shape = KinetixTokens.Radius.NestedShape,
+                        color = KinetixTokens.Colors.Surface2,
+                        border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ai_meal_plan_result_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = plan.planTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = KinetixTokens.Colors.TextPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                StatChip(
+                                    text = "${plan.totalKcal} kcal",
+                                    foregroundColor = ringColors.calories.base,
+                                    backgroundColor = ringColors.calories.track
+                                )
+                            }
+                            Text(
+                                text = "P ${plan.totalProteinG.roundToInt()}g · C ${plan.totalCarbsG.roundToInt()}g · F ${plan.totalFatG.roundToInt()}g",
+                                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                color = KinetixTokens.Colors.Accent
+                            )
+                            if (plan.rationale.isNotBlank()) {
+                                Text(
+                                    text = plan.rationale,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = KinetixTokens.Colors.TextSecondary
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onAddAllToToday,
+                                    shape = KinetixTokens.Radius.ControlShape,
+                                    border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("ai_plan_add_all_today_btn")
+                                ) {
+                                    Text(
+                                        text = "Add All to Today",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color = KinetixTokens.Colors.TextPrimary
+                                    )
+                                }
+                                PrimaryButton(
+                                    text = "Use as Diet",
+                                    onClick = onUseAsEverydayDiet,
+                                    icon = Icons.Outlined.PlaylistAdd,
+                                    containerColor = KinetixTokens.Colors.Accent,
+                                    contentColor = KinetixTokens.Colors.TextPrimary,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("ai_plan_use_as_diet_btn")
+                                )
+                            }
+
+                            HorizontalDivider(color = KinetixTokens.Colors.Separator)
+
+                            plan.meals.forEachIndexed { idx, meal ->
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                StatChip(
+                                                    text = meal.mealSlot.label,
+                                                    foregroundColor = KinetixTokens.Colors.Accent,
+                                                    backgroundColor = KinetixTokens.Colors.AccentSoft
+                                                )
+                                                Text(
+                                                    text = meal.name,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = KinetixTokens.Colors.TextPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                            }
+                                            Spacer(Modifier.height(2.dp))
+                                            Text(
+                                                text = "${meal.servingSummary} · ${meal.kcal} kcal · P ${meal.proteinG.roundToInt()}g · C ${meal.carbsG.roundToInt()}g · F ${meal.fatG.roundToInt()}g",
+                                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                                color = KinetixTokens.Colors.TextSecondary
+                                            )
+                                            if (meal.ingredientsNote.isNotBlank()) {
+                                                Text(
+                                                    text = meal.ingredientsNote,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = KinetixTokens.Colors.TextSecondary,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { onAddMealToToday(meal) },
+                                            shape = KinetixTokens.Radius.ControlShape,
+                                            border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(44.dp)
+                                                .testTag("ai_plan_meal_today_$idx")
+                                        ) {
+                                            Text("+ Today", color = KinetixTokens.Colors.TextPrimary)
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onAddMealToDiet(meal) },
+                                            shape = KinetixTokens.Radius.ControlShape,
+                                            border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(44.dp)
+                                                .testTag("ai_plan_meal_diet_$idx")
+                                        ) {
+                                            Text("+ Diet", color = KinetixTokens.Colors.Accent)
+                                        }
+                                    }
+                                }
+                                if (idx < plan.meals.lastIndex) {
+                                    HorizontalDivider(color = KinetixTokens.Colors.Separator)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                else -> Unit
+            }
         }
     }
 }
@@ -687,6 +1155,15 @@ private fun AdjustmentRow(
                 ),
                 color = if (adj.isChanged) KinetixTokens.Colors.Accent else KinetixTokens.Colors.TextSecondary
             )
+            if (adj.reason.isNotBlank()) {
+                Text(
+                    text = adj.reason,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = KinetixTokens.Colors.TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         Column(horizontalAlignment = Alignment.End) {
             val kSign = if (adj.kcalDelta > 0) "+" else ""
@@ -732,7 +1209,7 @@ private fun SmartSwapsCard(
                         tint = KinetixTokens.Colors.Accent
                     )
                     Text(
-                        text = "Stage 2 · Smart Swaps",
+                        text = if (plan.isAiGenerated) "Stage 2 · AI Smart Swaps" else "Stage 2 · Smart Swaps",
                         style = MaterialTheme.typography.titleMedium,
                         color = KinetixTokens.Colors.TextPrimary
                     )
@@ -752,7 +1229,11 @@ private fun SmartSwapsCard(
                 )
             } else {
                 Text(
-                    text = "Portion scaling leaves a macro gap. Toggle swaps below to close it:",
+                    text = if (plan.isAiGenerated) {
+                        "AI recommended these optional swaps & boosters to close any remaining macro gap:"
+                    } else {
+                        "Portion scaling leaves a macro gap. Toggle swaps below to close it:"
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = KinetixTokens.Colors.TextSecondary
                 )
@@ -1026,6 +1507,102 @@ fun ApplyOptimizedDietBottomSheet(
                     .testTag("confirm_append_today_btn")
             ) {
                 Text("Add to Today's Log", color = KinetixTokens.Colors.TextPrimary)
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+fun ImportDayToOptimizerBottomSheet(
+    recentDays: List<DayNutritionSummary>,
+    todayEpochDay: Long,
+    onImportDay: (epochDay: Long, append: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    BottomSheet(
+        title = "Import Meals by Day",
+        subtitle = "Add to your Everyday Diet or replace the template",
+        largeDetent = true,
+        onDismiss = onDismiss
+    ) {
+        if (recentDays.isEmpty()) {
+            EmptyState(
+                icon = Icons.Outlined.Restaurant,
+                message = "No logged days found yet. Log meals or calculate a meal first.",
+                accentColor = KinetixTokens.Colors.Accent
+            )
+            Spacer(Modifier.height(12.dp))
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(recentDays, key = { it.epochDay }) { day ->
+                    val label = MealCalculatorEngine.formatDayLabel(day.epochDay, todayEpochDay)
+                    Card(contentPadding = 14.dp) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "$label · ${day.itemCount} meal${if (day.itemCount == 1) "" else "s"}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = KinetixTokens.Colors.TextPrimary
+                                )
+                                StatChip(
+                                    text = "${day.totalKcal} kcal · P ${day.totalProteinG.roundToInt()}g",
+                                    foregroundColor = KinetixTokens.Colors.Accent,
+                                    backgroundColor = KinetixTokens.Colors.AccentSoft
+                                )
+                            }
+                            if (day.previewNames.isNotBlank()) {
+                                Text(
+                                    text = day.previewNames,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = KinetixTokens.Colors.TextSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onImportDay(day.epochDay, true)
+                                        onDismiss()
+                                    },
+                                    shape = KinetixTokens.Radius.ControlShape,
+                                    border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("optimizer_import_add_${day.epochDay}")
+                                ) {
+                                    Text("Add", color = KinetixTokens.Colors.TextPrimary)
+                                }
+                                PrimaryButton(
+                                    text = "Replace",
+                                    onClick = {
+                                        onImportDay(day.epochDay, false)
+                                        onDismiss()
+                                    },
+                                    containerColor = KinetixTokens.Colors.Accent,
+                                    contentColor = KinetixTokens.Colors.TextPrimary,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("optimizer_import_replace_${day.epochDay}")
+                                )
+                            }
+                        }
+                    }
+                }
             }
             Spacer(Modifier.height(8.dp))
         }

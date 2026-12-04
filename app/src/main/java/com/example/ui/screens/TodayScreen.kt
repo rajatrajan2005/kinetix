@@ -426,6 +426,105 @@ fun TodayScreen(
                         style = MaterialTheme.typography.labelMedium,
                         color = KinetixTokens.Colors.TextSecondary
                     )
+                    Spacer(Modifier.height(10.dp))
+                    val animatedTotalBurn by animateIntAsState(
+                        targetValue = state.totalBurnKcal,
+                        animationSpec = KinetixTokens.Motion.standardSpring(reduceMotion),
+                        label = "todayTotalBurn"
+                    )
+                    val animatedNetKcal by animateIntAsState(
+                        targetValue = state.netKcal,
+                        animationSpec = KinetixTokens.Motion.standardSpring(reduceMotion),
+                        label = "todayNetKcal"
+                    )
+                    Surface(
+                        shape = KinetixTokens.Radius.NestedShape,
+                        color = KinetixTokens.Colors.Surface2,
+                        border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("today_active_burn_card")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.LocalFireDepartment,
+                                        contentDescription = "Active calories burned",
+                                        tint = ringColors.calories.base,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Column {
+                                        Text(
+                                            text = "Active Burn",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = KinetixTokens.Colors.TextPrimary
+                                        )
+                                        Text(
+                                            text = "Workout ${state.workoutBurnKcal} + Steps ${state.stepBurnKcal} kcal",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = KinetixTokens.Colors.TextSecondary
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "$animatedTotalBurn kcal",
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = ringColors.calories.base,
+                                    modifier = Modifier.testTag("today_active_burn_text")
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(KinetixTokens.Spacing.SeparatorWidth)
+                                    .background(KinetixTokens.Colors.Separator)
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Net Calories",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = KinetixTokens.Colors.TextPrimary
+                                    )
+                                    Text(
+                                        text = "Food ${state.consumedKcal} − Burn ${state.totalBurnKcal} · Target unchanged",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = KinetixTokens.Colors.TextSecondary
+                                    )
+                                }
+                                Text(
+                                    text = "$animatedNetKcal kcal",
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = KinetixTokens.Colors.TextPrimary,
+                                    modifier = Modifier.testTag("today_net_kcal_text")
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -686,6 +785,11 @@ fun TodayScreen(
                     animationSpec = KinetixTokens.Motion.standardSpring(reduceMotion),
                     label = "stepCount"
                 )
+                val animatedStepBurn by animateIntAsState(
+                    targetValue = state.stepBurnKcal,
+                    animationSpec = KinetixTokens.Motion.standardSpring(reduceMotion),
+                    label = "stepBurn"
+                )
                 Card {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -720,14 +824,36 @@ fun TodayScreen(
                     ) {
                         Text(
                             text = "$animatedSteps",
-                            style = MaterialTheme.typography.displaySmall,
+                            style = MaterialTheme.typography.displaySmall.copy(fontFeatureSettings = "tnum"),
                             color = KinetixTokens.Colors.TextPrimary
                         )
-                        Text(
-                            text = "Goal ${state.stepGoal}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = KinetixTokens.Colors.TextSecondary
-                        )
+                        Column(horizontalAlignment = Alignment.End) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.LocalFireDepartment,
+                                    contentDescription = "Step calories burned",
+                                    tint = ringColors.calories.base,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "~$animatedStepBurn kcal spent",
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = ringColors.calories.base,
+                                    modifier = Modifier.testTag("today_step_burn_text")
+                                )
+                            }
+                            Text(
+                                text = "Goal ${state.stepGoal}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = KinetixTokens.Colors.TextSecondary
+                            )
+                        }
                     }
                     Spacer(Modifier.height(10.dp))
                     Box(

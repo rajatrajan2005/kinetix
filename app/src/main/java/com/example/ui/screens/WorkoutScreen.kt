@@ -47,6 +47,7 @@ import androidx.compose.material.icons.automirrored.outlined.TrendingUp
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -58,6 +59,7 @@ import androidx.compose.material.icons.outlined.FitnessCenter
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.LocalFireDepartment
 import androidx.compose.material.icons.outlined.NightsStay
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -113,11 +115,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.example.ai.WorkoutFocusOption
 import com.example.data.local.entity.ExerciseEntity
 import com.example.data.local.entity.SplitDayEntity
 import com.example.data.local.entity.SplitExerciseEntity
 import com.example.data.local.entity.SplitSetTemplateEntity
 import com.example.data.local.entity.WorkoutSetEntity
+import com.example.domain.calculator.CalorieBurnCalculator
 import com.example.domain.model.SetType
 import com.example.domain.model.SplitPreset
 import com.example.domain.model.SportDiscipline
@@ -143,6 +147,7 @@ import com.example.ui.components.StatChip
 import com.example.ui.components.Stepper
 import com.example.ui.theme.KinetixTokens
 import com.example.ui.theme.LocalHapticsEnabled
+import com.example.ui.theme.LocalRingColors
 import com.example.ui.theme.performKinetixHaptic
 import com.example.ui.theme.rememberReduceAnimations
 import com.example.ui.viewmodel.ActiveExerciseBlock
@@ -257,10 +262,17 @@ fun WorkoutScreen(
     onOpenGoalProfiles: () -> Unit = {},
     onImportSplitText: (String) -> Unit,
     onApplySplitPreset: (SplitPreset) -> Unit,
-    onSelectSport: (SportDiscipline) -> Unit
+    onSelectSport: (SportDiscipline) -> Unit,
+    onDismissFinishedSummary: () -> Unit = {},
+    onSelectCoachFocus: (WorkoutFocusOption) -> Unit = {},
+    onSuggestAiWorkout: () -> Unit = {},
+    onApplyAiWorkoutToToday: () -> Unit = {},
+    onSaveAiWorkoutToSplit: () -> Unit = {},
+    onDismissCoachStatus: () -> Unit = {}
 ) {
     val view = LocalView.current
     val hapticsEnabled = LocalHapticsEnabled.current
+    val ringColors = LocalRingColors.current
     val navInsetBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val listBottomPadding = KinetixTokens.Spacing.NavBarClearance + navInsetBottom
     val listState = rememberLazyListState()
@@ -279,6 +291,7 @@ fun WorkoutScreen(
     var pendingDeleteExercise by remember { mutableStateOf<SplitExerciseEntity?>(null) }
     var expandedDayId by remember { mutableStateOf<Long?>(null) }
     var showSportPicker by remember { mutableStateOf(false) }
+    var showAiCoachSheet by remember { mutableStateOf(false) }
 
     // Drag-to-reorder split days state
     var localDays by remember(state.splitDays) { mutableStateOf(state.splitDays) }
@@ -652,6 +665,73 @@ fun WorkoutScreen(
                             }
                         }
                     }
+
+                    if (state.completedSessions.isNotEmpty()) {
+                        item(key = "recent_finished_workouts") {
+                            Card {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.LocalFireDepartment,
+                                        contentDescription = "Recent workout burns",
+                                        tint = ringColors.calories.base,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "Recent Finished Workouts",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = KinetixTokens.Colors.TextPrimary
+                                    )
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    state.completedSessions.take(3).forEach { finished ->
+                                        val sets = state.historySetsBySession[finished.id].orEmpty()
+                                        val burn = state.sessionBurnById[finished.id] ?: CalorieBurnCalculator.calculateWorkoutBurn(
+                                            session = finished,
+                                            sets = sets,
+                                            weightKg = state.profileWeightKg
+                                        )
+                                        Surface(
+                                            shape = KinetixTokens.Radius.NestedShape,
+                                            color = KinetixTokens.Colors.Surface2,
+                                            border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = finished.splitDayName,
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        color = KinetixTokens.Colors.TextPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = "${burn.durationMinutes} min · ${burn.totalSetsCount} sets · ${burn.intensityLabel}",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = KinetixTokens.Colors.TextSecondary
+                                                    )
+                                                }
+                                                Spacer(Modifier.width(8.dp))
+                                                StatChip(
+                                                    text = "~${burn.totalKcal} kcal",
+                                                    foregroundColor = ringColors.calories.base,
+                                                    backgroundColor = ringColors.calories.track
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 AppleCollapsedNavBar(
@@ -677,6 +757,12 @@ fun WorkoutScreen(
                     groups = listOf(
                         AppleContextMenuGroup(
                             listOf(
+                                AppleContextMenuItem(
+                                    label = "AI Workout Coach",
+                                    icon = Icons.Outlined.AutoAwesome,
+                                    testTag = "ai_workout_coach_menu_btn",
+                                    onClick = { showAiCoachSheet = true }
+                                ),
                                 AppleContextMenuItem(
                                     label = "Goal Rep Ranges",
                                     icon = Icons.Outlined.Tune,
@@ -713,6 +799,130 @@ fun WorkoutScreen(
                         )
                     )
                 )
+            }
+        }
+    }
+
+    state.lastFinishedWorkoutSummary?.let { summary ->
+        BottomSheet(
+            title = "Workout Complete",
+            subtitle = summary.sessionName,
+            onDismiss = onDismissFinishedSummary
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Surface(
+                    shape = KinetixTokens.Radius.NestedShape,
+                    color = ringColors.calories.track,
+                    border = BorderStroke(
+                        KinetixTokens.Spacing.SeparatorWidth,
+                        ringColors.calories.base.copy(alpha = 0.4f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Outlined.LocalFireDepartment,
+                                contentDescription = "Workout calories burned",
+                                tint = ringColors.calories.base,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = "Calories Burned",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = KinetixTokens.Colors.TextPrimary
+                                )
+                                Text(
+                                    text = "Auto-estimated from weight, duration & sets",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = KinetixTokens.Colors.TextSecondary
+                                )
+                            }
+                        }
+                        Text(
+                            text = "${summary.burn.totalKcal} kcal",
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = ringColors.calories.base,
+                            modifier = Modifier.testTag("finished_workout_burn_text")
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = KinetixTokens.Radius.NestedShape,
+                        color = KinetixTokens.Colors.Surface2,
+                        border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text("Duration", style = MaterialTheme.typography.labelMedium, color = KinetixTokens.Colors.TextSecondary)
+                            Text(
+                                text = "${summary.burn.durationMinutes} min",
+                                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                                color = KinetixTokens.Colors.TextPrimary
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = KinetixTokens.Radius.NestedShape,
+                        color = KinetixTokens.Colors.Surface2,
+                        border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text("Sets", style = MaterialTheme.typography.labelMedium, color = KinetixTokens.Colors.TextSecondary)
+                            Text(
+                                text = "${summary.burn.totalSetsCount}",
+                                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                                color = KinetixTokens.Colors.TextPrimary
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = KinetixTokens.Radius.NestedShape,
+                        color = KinetixTokens.Colors.Surface2,
+                        border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text("Intensity", style = MaterialTheme.typography.labelMedium, color = KinetixTokens.Colors.TextSecondary)
+                            Text(
+                                text = summary.burn.intensityLabel,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = KinetixTokens.Colors.TextPrimary
+                            )
+                        }
+                    }
+                }
+                if (summary.burn.volumeKg > 0.0) {
+                    Text(
+                        text = "Total volume moved: ${state.weightUnit.formatShort(summary.burn.volumeKg)} ${state.weightUnit.label}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = KinetixTokens.Colors.TextSecondary
+                    )
+                }
+                PrimaryButton(
+                    text = "Done",
+                    onClick = onDismissFinishedSummary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("finished_workout_summary_done_btn")
+                )
+                Spacer(Modifier.height(6.dp))
             }
         }
     }
@@ -788,6 +998,27 @@ fun WorkoutScreen(
                     if (idx < SportDiscipline.entries.lastIndex) AppleRowDivider()
                 }
             }
+        }
+    }
+
+    if (showAiCoachSheet) {
+        BottomSheet(
+            title = "AI Workout Coach",
+            subtitle = "${state.activityLevelLabel} · ${state.trainingGoal.label}",
+            onDismiss = { showAiCoachSheet = false }
+        ) {
+            AiWorkoutCoachCard(
+                state = state,
+                onSelectFocus = onSelectCoachFocus,
+                onSuggestWorkout = onSuggestAiWorkout,
+                onApplyToToday = {
+                    onApplyAiWorkoutToToday()
+                    showAiCoachSheet = false
+                },
+                onSaveToSplit = onSaveAiWorkoutToSplit,
+                onDismissStatus = onDismissCoachStatus,
+                inSheet = true
+            )
         }
     }
 
@@ -2219,10 +2450,24 @@ private fun ActiveWorkoutFullScreen(
                         )
                         val mins = elapsedSec / 60
                         val secs = elapsedSec % 60
+                        val activeSets = remember(state.activeBlocks) {
+                            state.activeBlocks.flatMap { it.loggedSets }
+                        }
+                        val liveBurn = remember(session, activeSets, state.profileWeightKg, elapsedSec) {
+                            CalorieBurnCalculator.calculateWorkoutBurn(
+                                session = session,
+                                sets = activeSets,
+                                weightKg = state.profileWeightKg,
+                                nowEpochMs = session.startedAtEpochMs + (elapsedSec * 1000L)
+                            )
+                        }
                         Text(
-                            text = "%02d:%02d elapsed · ${state.activeBlocks.sumOf { it.loggedSets.size }} sets logged".format(mins, secs),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = KinetixTokens.Colors.TextSecondary
+                            text = "%02d:%02d elapsed · ${activeSets.size} sets · ~${liveBurn.totalKcal} kcal".format(mins, secs),
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            color = KinetixTokens.Colors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("active_workout_burn_text")
                         )
                     }
                     Row(

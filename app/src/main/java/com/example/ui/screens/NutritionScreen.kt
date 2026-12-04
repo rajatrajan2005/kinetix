@@ -53,6 +53,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,9 +62,11 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.ai.SuggestedPlanMeal
 import com.example.data.local.entity.FoodItemCacheEntity
 import com.example.data.local.entity.FoodLogEntity
 import com.example.domain.calculator.DietaryPreferenceOverride
+import com.example.domain.calculator.MealCalculatorEngine
 import com.example.domain.model.MealSlot
 import com.example.ui.components.AppleCollapsedNavBar
 import com.example.ui.components.AppleLargeTitleHeader
@@ -89,6 +92,11 @@ private enum class NutritionTab(val label: String) {
     OPTIMIZER("Optimize"),
     SEARCH("Search"),
     MY_FOODS("Saved")
+}
+
+private enum class OptimizerSubTab(val label: String) {
+    DIET("Diet"),
+    CALCULATOR("Calculator")
 }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
@@ -120,7 +128,26 @@ fun NutritionScreen(
     onDeleteCustomFood: (String) -> Unit,
     onUpdateLog: (FoodLogEntity) -> Unit,
     onDeleteLog: (Long) -> Unit,
+    onSelectDay: (Long) -> Unit = {},
+    onRepeatYesterday: () -> Unit = {},
+    onRepeatDayToToday: (Long) -> Unit = {},
+    onCopyMealToToday: (FoodLogEntity) -> Unit = {},
+    onDismissHistoryStatus: () -> Unit = {},
+    onCalcDescriptionChange: (String) -> Unit = {},
+    onCalcServingsChange: (Int) -> Unit = {},
+    onEstimateMealWithAi: () -> Unit = {},
+    onLoadAiEstimateIntoBuilder: () -> Unit = {},
+    onAddIngredientToCalc: (FoodItemCacheEntity, Double) -> Unit = { _, _ -> },
+    onStepCalcIngredient: (String, Int) -> Unit = { _, _ -> },
+    onRemoveCalcIngredient: (String) -> Unit = {},
+    onUpdateCalcFields: (String?, MealSlot?, String?, String?, String?, String?) -> Unit = { _, _, _, _, _, _ -> },
+    onLogCalculatedMeal: () -> Unit = {},
+    onSaveCalculatedMeal: () -> Unit = {},
+    onAddCalculatedToEverydayDiet: () -> Unit = {},
+    onClearCalculator: () -> Unit = {},
+    onDismissCalculatorStatus: () -> Unit = {},
     onImportEverydayDietFromTodayOrLatest: () -> Unit = {},
+    onImportEverydayDietFromDay: (Long, Boolean) -> Unit = { _, _ -> },
     onAddFoodToEverydayDiet: (FoodItemCacheEntity, Double, MealSlot) -> Unit = { _, _, _ -> },
     onStepEverydayDietItem: (Long, Int) -> Unit = { _, _ -> },
     onToggleEverydayDietItemLock: (Long) -> Unit = {},
@@ -129,7 +156,14 @@ fun NutritionScreen(
     onRunOptimize: () -> Unit = {},
     onToggleSmartSwap: (String) -> Unit = {},
     onApplyOptimizedDietToToday: (Boolean) -> Unit = {},
-    onDismissOptimizerStatus: () -> Unit = {}
+    onDismissOptimizerStatus: () -> Unit = {},
+    onOptimizeFocusChange: (String) -> Unit = {},
+    onMealPlanFocusChange: (String) -> Unit = {},
+    onGenerateMealPlan: () -> Unit = {},
+    onAddAiMealToToday: (SuggestedPlanMeal) -> Unit = {},
+    onAddAiMealToDiet: (SuggestedPlanMeal) -> Unit = {},
+    onAddFullAiPlanToToday: () -> Unit = {},
+    onUseFullAiPlanAsDiet: (Boolean) -> Unit = {}
 ) {
     val view = LocalView.current
     val hapticsEnabled = LocalHapticsEnabled.current
@@ -137,13 +171,25 @@ fun NutritionScreen(
     val navInsetBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val bottomClearance = KinetixTokens.Spacing.NavBarClearance + navInsetBottom
 
-    var activeTab by remember { mutableStateOf(NutritionTab.TODAY) }
+    var activeTab by rememberSaveable { mutableStateOf(NutritionTab.TODAY) }
+    var optimizerSubTab by rememberSaveable { mutableStateOf(OptimizerSubTab.DIET) }
     var selectedSlot by remember { mutableStateOf(MealSlot.LUNCH) }
     var foodToLog by remember { mutableStateOf<FoodItemCacheEntity?>(null) }
     var logToEdit by remember { mutableStateOf<FoodLogEntity?>(null) }
     var showCustomSheet by remember { mutableStateOf(false) }
     var showOptimizerAddSheet by remember { mutableStateOf(false) }
     var showApplyConfirmSheet by remember { mutableStateOf(false) }
+    var showCalcIngredientSheet by remember { mutableStateOf(false) }
+    var showImportDaySheet by remember { mutableStateOf(false) }
+
+    val selectedDayLabel = remember(state.selectedEpochDay, state.todayEpochDay) {
+        MealCalculatorEngine.formatDayLabel(state.selectedEpochDay, state.todayEpochDay)
+    }
+    val catalogFoods = remember(state.optimizer.catalogFoods, state.customFoods, state.recentFoods, state.searchResults) {
+        state.optimizer.catalogFoods.ifEmpty {
+            (state.customFoods + state.recentFoods + state.searchResults).distinctBy { it.barcodeOrKey }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -234,6 +280,148 @@ fun NutritionScreen(
 
             when (activeTab) {
                 NutritionTab.TODAY -> {
+                    item(key = "day_switcher_strip") {
+                        val daySummariesMap = remember(state.recentLoggedDays) {
+                            state.recentLoggedDays.associateBy { it.epochDay }
+                        }
+                        val dayChips = remember(state.todayEpochDay, state.recentLoggedDays) {
+                            buildList {
+                                add(state.todayEpochDay)
+                                add(state.todayEpochDay - 1L)
+                                state.recentLoggedDays.forEach { summary ->
+                                    if (summary.epochDay !in this) add(summary.epochDay)
+                                }
+                            }.take(14)
+                        }
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.testTag("nutrition_day_switcher")
+                        ) {
+                            items(dayChips, key = { it }) { dayEpoch ->
+                                val summary = daySummariesMap[dayEpoch]
+                                val baseLabel = MealCalculatorEngine.formatDayLabel(dayEpoch, state.todayEpochDay)
+                                val chipLabel = if (summary != null) {
+                                    "$baseLabel · ${summary.totalKcal} kcal"
+                                } else {
+                                    baseLabel
+                                }
+                                FilterChip(
+                                    selected = state.selectedEpochDay == dayEpoch,
+                                    onClick = { onSelectDay(dayEpoch) },
+                                    label = { Text(chipLabel) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = KinetixTokens.Colors.AccentSoft,
+                                        selectedLabelColor = KinetixTokens.Colors.Accent
+                                    ),
+                                    modifier = Modifier.testTag("nutrition_day_chip_$dayEpoch")
+                                )
+                            }
+                        }
+                    }
+
+                    if (!state.historyStatusMessage.isNullOrBlank()) {
+                        item(key = "history_status_banner") {
+                            Surface(
+                                shape = KinetixTokens.Radius.ControlShape,
+                                color = KinetixTokens.Colors.Surface2,
+                                border = BorderStroke(KinetixTokens.Spacing.SeparatorWidth, KinetixTokens.Colors.Separator),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = state.historyStatusMessage,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = KinetixTokens.Colors.TextPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = onDismissHistoryStatus) {
+                                        Text("OK", color = KinetixTokens.Colors.Accent)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (!state.isViewingToday) {
+                        item(key = "viewing_past_day_banner") {
+                            Card(contentPadding = 14.dp) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Viewing $selectedDayLabel",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = KinetixTokens.Colors.TextPrimary
+                                        )
+                                        TextButton(onClick = { onSelectDay(state.todayEpochDay) }) {
+                                            Text("Back to Today", color = KinetixTokens.Colors.Accent)
+                                        }
+                                    }
+                                    if (state.selectedDayLogs.isNotEmpty()) {
+                                        PrimaryButton(
+                                            text = "Repeat All to Today",
+                                            onClick = { onRepeatDayToToday(state.selectedEpochDay) },
+                                            containerColor = KinetixTokens.Colors.Accent,
+                                            contentColor = KinetixTokens.Colors.TextPrimary,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("repeat_selected_day_btn")
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (state.isViewingToday && state.selectedDayLogs.isEmpty() && state.yesterdaySummary != null) {
+                        val yest = state.yesterdaySummary!!
+                        item(key = "repeat_yesterday_card") {
+                            Card(
+                                contentPadding = 14.dp,
+                                modifier = Modifier.testTag("repeat_yesterday_card")
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Repeat Yesterday's Meals",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = KinetixTokens.Colors.TextPrimary
+                                            )
+                                            Text(
+                                                text = "${yest.itemCount} items · ${yest.totalKcal} kcal · ${yest.previewNames}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = KinetixTokens.Colors.TextSecondary
+                                            )
+                                        }
+                                    }
+                                    PrimaryButton(
+                                        text = "Repeat Yesterday to Today",
+                                        onClick = onRepeatYesterday,
+                                        containerColor = KinetixTokens.Colors.Accent,
+                                        contentColor = KinetixTokens.Colors.TextPrimary,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("repeat_yesterday_btn")
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     item(key = "today_logs_header") {
                         Row(
                             modifier = Modifier
@@ -243,32 +431,39 @@ fun NutritionScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Consumed Today",
+                                text = "Consumed $selectedDayLabel",
                                 style = MaterialTheme.typography.titleLarge,
                                 color = KinetixTokens.Colors.TextPrimary
                             )
                             StatChip(
-                                text = "${state.todayLogs.size} items · ${state.consumedKcal} kcal",
+                                text = "${state.selectedDayLogs.size} items · ${state.consumedKcal} kcal",
                                 foregroundColor = KinetixTokens.Colors.Accent,
                                 backgroundColor = KinetixTokens.Colors.AccentSoft
                             )
                         }
                     }
 
-                    if (state.todayLogs.isEmpty()) {
+                    if (state.selectedDayLogs.isEmpty()) {
                         item(key = "empty_logs") {
                             Card {
                                 EmptyState(
                                     icon = Icons.Outlined.Restaurant,
-                                    message = "No meals logged today yet.",
+                                    message = if (state.isViewingToday) {
+                                        "No meals logged today yet."
+                                    } else {
+                                        "No meals logged on $selectedDayLabel."
+                                    },
                                     accentColor = KinetixTokens.Colors.Accent,
-                                    actionLabel = "Log food",
-                                    onAction = { showCustomSheet = true }
+                                    actionLabel = "Calculate Meal",
+                                    onAction = {
+                                        activeTab = NutritionTab.OPTIMIZER
+                                        optimizerSubTab = OptimizerSubTab.CALCULATOR
+                                    }
                                 )
                             }
                         }
                     } else {
-                        items(state.todayLogs, key = { it.id }) { log ->
+                        items(state.selectedDayLogs, key = { it.id }) { log ->
                             val isDirectTotal = log.foodKey.startsWith("custom_total_")
                             val portionLabel = if (isDirectTotal) "1 meal" else "${log.grams.toInt()}g"
                             val dismissState = rememberSwipeToDismissBoxState(
@@ -320,7 +515,8 @@ fun NutritionScreen(
                                                 Text(
                                                     text = "${log.foodName} ($portionLabel)",
                                                     style = MaterialTheme.typography.titleMedium,
-                                                    color = KinetixTokens.Colors.TextPrimary
+                                                    color = KinetixTokens.Colors.TextPrimary,
+                                                    modifier = Modifier.weight(1f, fill = false)
                                                 )
                                                 StatChip(
                                                     text = log.mealSlot,
@@ -335,17 +531,30 @@ fun NutritionScreen(
                                                 color = KinetixTokens.Colors.TextSecondary
                                             )
                                         }
-                                        IconButton(
-                                            onClick = { logToEdit = log },
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .testTag("edit_food_log_${log.id}")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.Edit,
-                                                contentDescription = "Edit meal",
-                                                tint = KinetixTokens.Colors.TextSecondary
-                                            )
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (!state.isViewingToday) {
+                                                TextButton(
+                                                    onClick = {
+                                                        view.performKinetixHaptic(hapticsEnabled, HapticFeedbackConstants.KEYBOARD_TAP)
+                                                        onCopyMealToToday(log)
+                                                    },
+                                                    modifier = Modifier.testTag("copy_log_today_${log.id}")
+                                                ) {
+                                                    Text("+ Today", color = KinetixTokens.Colors.Accent)
+                                                }
+                                            }
+                                            IconButton(
+                                                onClick = { logToEdit = log },
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .testTag("edit_food_log_${log.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Edit,
+                                                    contentDescription = "Edit meal",
+                                                    tint = KinetixTokens.Colors.TextSecondary
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -357,7 +566,7 @@ fun NutritionScreen(
                                 contentPadding = 14.dp,
                                 onClick = {
                                     if (state.optimizer.templateItems.isEmpty()) {
-                                        onImportEverydayDietFromTodayOrLatest()
+                                        onImportEverydayDietFromDay(state.selectedEpochDay, false)
                                     }
                                     activeTab = NutritionTab.OPTIMIZER
                                 },
@@ -403,29 +612,83 @@ fun NutritionScreen(
                 }
 
                 NutritionTab.OPTIMIZER -> {
-                    dietOptimizerItems(
-                        optimizerState = state.optimizer,
-                        targets = state.targets,
-                        todayLogsCount = state.todayLogs.size,
-                        onImportTodayOrLatest = onImportEverydayDietFromTodayOrLatest,
-                        onOpenAddFoodPicker = { showOptimizerAddSheet = true },
-                        onOpenSearchTab = { activeTab = NutritionTab.SEARCH },
-                        onStepItem = onStepEverydayDietItem,
-                        onToggleLock = onToggleEverydayDietItemLock,
-                        onDeleteItem = onDeleteEverydayDietItem,
-                        onSelectDietaryPreference = onSelectDietaryPreference,
-                        onRunOptimize = onRunOptimize,
-                        onToggleSwap = onToggleSmartSwap,
-                        onRequestApplyToToday = {
-                            if (state.todayLogs.isNotEmpty()) {
-                                showApplyConfirmSheet = true
-                            } else {
-                                onApplyOptimizedDietToToday(false)
-                                activeTab = NutritionTab.TODAY
-                            }
-                        },
-                        onDismissStatus = onDismissOptimizerStatus
-                    )
+                    item(key = "optimizer_subtabs") {
+                        SegmentedControl(
+                            options = OptimizerSubTab.entries,
+                            selected = optimizerSubTab,
+                            labelFor = { it.label },
+                            onSelect = { optimizerSubTab = it },
+                            tagPrefix = "optimizer_subtab"
+                        )
+                    }
+
+                    when (optimizerSubTab) {
+                        OptimizerSubTab.DIET -> {
+                            dietOptimizerItems(
+                                optimizerState = state.optimizer,
+                                targets = state.targets,
+                                todayLogsCount = state.todayLogs.size,
+                                onImportTodayOrLatest = onImportEverydayDietFromTodayOrLatest,
+                                onQuickAddYesterday = {
+                                    onImportEverydayDietFromDay(state.todayEpochDay - 1L, true)
+                                },
+                                onOpenImportDayPicker = { showImportDaySheet = true },
+                                onOpenAddFoodPicker = { showOptimizerAddSheet = true },
+                                onOpenSearchTab = { activeTab = NutritionTab.SEARCH },
+                                onStepItem = onStepEverydayDietItem,
+                                onToggleLock = onToggleEverydayDietItemLock,
+                                onDeleteItem = onDeleteEverydayDietItem,
+                                onSelectDietaryPreference = onSelectDietaryPreference,
+                                onRunOptimize = onRunOptimize,
+                                onToggleSwap = onToggleSmartSwap,
+                                onRequestApplyToToday = {
+                                    if (state.todayLogs.isNotEmpty()) {
+                                        showApplyConfirmSheet = true
+                                    } else {
+                                        onApplyOptimizedDietToToday(false)
+                                        activeTab = NutritionTab.TODAY
+                                    }
+                                },
+                                onDismissStatus = onDismissOptimizerStatus,
+                                onOptimizeFocusChange = onOptimizeFocusChange,
+                                onMealPlanFocusChange = onMealPlanFocusChange,
+                                onGenerateMealPlan = onGenerateMealPlan,
+                                onAddAiMealToToday = { meal ->
+                                    onAddAiMealToToday(meal)
+                                },
+                                onAddAiMealToDiet = onAddAiMealToDiet,
+                                onAddFullAiPlanToToday = {
+                                    onAddFullAiPlanToToday()
+                                    activeTab = NutritionTab.TODAY
+                                },
+                                onUseFullAiPlanAsDiet = onUseFullAiPlanAsDiet
+                            )
+                        }
+
+                        OptimizerSubTab.CALCULATOR -> {
+                            mealCalculatorItems(
+                                calcState = state.calculator,
+                                selectedDayLabel = selectedDayLabel,
+                                isViewingToday = state.isViewingToday,
+                                onDescriptionChange = onCalcDescriptionChange,
+                                onServingsChange = onCalcServingsChange,
+                                onEstimateAi = onEstimateMealWithAi,
+                                onLoadAiIntoBuilder = onLoadAiEstimateIntoBuilder,
+                                onOpenIngredientPicker = { showCalcIngredientSheet = true },
+                                onStepIngredient = onStepCalcIngredient,
+                                onRemoveIngredient = onRemoveCalcIngredient,
+                                onUpdateFields = onUpdateCalcFields,
+                                onLogCalculatedMeal = onLogCalculatedMeal,
+                                onSaveCalculatedMeal = onSaveCalculatedMeal,
+                                onAddCalculatedToEverydayDiet = {
+                                    onAddCalculatedToEverydayDiet()
+                                    optimizerSubTab = OptimizerSubTab.DIET
+                                },
+                                onClearCalculator = onClearCalculator,
+                                onDismissStatus = onDismissCalculatorStatus
+                            )
+                        }
+                    }
                 }
 
                 NutritionTab.SEARCH -> {
@@ -1028,11 +1291,26 @@ fun NutritionScreen(
 
     if (showOptimizerAddSheet) {
         OptimizerAddFoodBottomSheet(
-            foods = state.optimizer.catalogFoods.ifEmpty {
-                (state.customFoods + state.recentFoods + state.searchResults).distinctBy { it.barcodeOrKey }
-            },
+            foods = catalogFoods,
             onAddFood = onAddFoodToEverydayDiet,
             onDismiss = { showOptimizerAddSheet = false }
+        )
+    }
+
+    if (showCalcIngredientSheet) {
+        MealCalculatorIngredientPickerSheet(
+            foods = catalogFoods,
+            onPickFood = onAddIngredientToCalc,
+            onDismiss = { showCalcIngredientSheet = false }
+        )
+    }
+
+    if (showImportDaySheet) {
+        ImportDayToOptimizerBottomSheet(
+            recentDays = state.recentLoggedDays,
+            todayEpochDay = state.todayEpochDay,
+            onImportDay = onImportEverydayDietFromDay,
+            onDismiss = { showImportDaySheet = false }
         )
     }
 
